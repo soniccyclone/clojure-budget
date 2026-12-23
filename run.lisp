@@ -23,10 +23,12 @@
 
 (ql:quickload :budget)
 
+(budget:init-db)
 (budget:start-server)
 
 (format t "~&budget is up on http://~a:4242/healthz~%"
         (or (sb-ext:posix-getenv "BUDGET_ADDRESS") "127.0.0.1"))
+(format t "~&database: ~a~%" (budget:db-pathname))
 (format t "~&Ctrl-C or kill the process to stop.~%")
 (force-output t)
 

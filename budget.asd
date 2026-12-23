@@ -14,6 +14,7 @@
                "sqlite")
   :serial t
   :components ((:file "src/package")
+               (:file "src/db")
                (:file "src/web")))
 
 (defsystem "budget/test"
