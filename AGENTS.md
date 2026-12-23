@@ -34,18 +34,21 @@ If a deliverable reads like it's covering its ass, that's a bug. Fix it.
 
 Binding on every future change in this repo, plan or no plan:
 
-- **No-JS is a feature, not a fallback.** Every interactive element ships
-  its native HTML twin (`action`+`method` on forms, `href` on links);
-  htmx attributes are enhancement only. Routes branch on the
-  `HX-Request` header: fragment for htmx, Post/Redirect/Get (`302`) for
-  plain POSTs. With JavaScript off the app must be fully usable — forms
-  record, edits open, history reads. Charts may go dark; a `<noscript>`
-  table covers them.
+- **Zero-JS baseline; server-side SVG charts.** The app ships no
+  JavaScript: every interaction is a plain HTML form (Post/Redirect/Get,
+  `302` to the page that shows the result) or a link, and charts are
+  drawn server-side as inline `<svg>`. The JS-on and JS-off experiences
+  are byte-identical — there is no fallback to maintain and no
+  `<noscript>` table to rot. htmx is a possible *future* enhancement
+  (tracked in GitHub issues); if it is ever added, every `hx-*` attribute
+  must ship with its native twin (`action`+`method`, `href`) and routes
+  must branch on the `HX-Request` header, so JS-off stays usable.
 - **One source of truth per rule.** These standards live here and the
   README mirrors them for humans. When they disagree, this file wins and
   the README gets fixed. Never grow a third copy.
 
 The plan at `plans/2026-12-23-sbcl-budget-rewrite.org` is the canonical
 pre-implementation record. Its settled decisions — integer-cents ledger, no
-triggers or caches, SQLite, server-rendered CL — are assumed here and
-graduate into the README at plan step 8.
+triggers or caches, SQLite, server-rendered CL, zero JavaScript with
+server-side SVG charts — are assumed here and graduate into the README at
+plan step 8.
