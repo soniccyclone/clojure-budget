@@ -575,3 +575,45 @@ does. The check is a prefix check, exact to the slash."
   (is-false (budget::static-path-p "/statics"))
   (is-false (budget::static-path-p "/"))
   (is-false (budget::static-path-p "/healthz")))
+
+;;; ---------------------------------------------------------------------
+;;; Step 7: the charts render as inline SVG inside the pages.
+;;; ---------------------------------------------------------------------
+
+(test home-page-embeds-the-last-month-chart-as-inline-svg
+  "The home chart is server-side inline <svg> (Decisions 1 and 8):
+with a default budget that has recent spend, the page carries the
+line chart — viewBox with its case intact (cl-who would have
+lowercased it; that is why the tags are format-assembled and spliced
+raw), a polyline, and not one <script> tag."
+  (with-test-db ()
+    (let ((user-id (fresh-test-user "chart-home")))
+      (let ((budget-id (budget::create-budget! user-id "food" 50000 "monthly")))
+        (budget::set-default-budget! user-id budget-id)
+        (budget::add-expense! budget-id 3000 :description "milk"
+                              :tx-date (budget::iso-shift-days (budget::today-iso) -2))
+        (let ((result (call-route "/" :user-id user-id)))
+          (is (= 200 (first result)))
+          (let ((html (third result)))
+            (is (search "<svg" html) "the chart is inline SVG")
+            (is (search "viewBox='0 0 640 240'" html)
+                "viewBox case survived the raw splice")
+            (is (search "<polyline" html) "the spending line is drawn")
+            (is (null (search "<script" html)) "still zero JavaScript")))))))
+
+(test funds-page-embeds-the-charts-as-inline-svg
+  "The funds page carries the per-budget spending-vs-target lines and
+the pie as inline <svg>, with a legend — and still zero JavaScript."
+  (with-test-db ()
+    (let ((user-id (fresh-test-user "chart-funds")))
+      (let ((budget-id (budget::create-budget! user-id "food" 50000 "monthly")))
+        (budget::add-expense! budget-id 20000 :description "groceries"
+                              :tx-date (budget::today-iso))
+        (let ((result (call-route "/funds" :user-id user-id)))
+          (is (= 200 (first result)))
+          (let ((html (third result)))
+            (is (search "<svg" html) "the charts are inline SVG")
+            (is (search "<polyline" html) "the spending line is drawn")
+            (is (search "<path d=" html) "the pie drew slices")
+            (is (search "chart-legend" html) "the legend is present")
+            (is (null (search "<script" html)) "still zero JavaScript")))))))

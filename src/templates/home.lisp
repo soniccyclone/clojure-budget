@@ -32,11 +32,11 @@ chart slot."
            (:a :class "button" :href "/expense" (str "Enter Expense"))
            " "
            (:a :class "button" :href "/payday" (str "Pay Day!!")))
-          ;; Step 7 renders the last-month spending chart here, as
-          ;; inline SVG. The slot exists so the page already has its
-          ;; shape; until then it is an empty section, not a promise.
+          ;; Step 7: the last-month spending line — server-side SVG,
+          ;; zero JavaScript (Decisions 1 and 8). charts.lisp owns the
+          ;; markup; the fragment carries the caption.
           (:section :class "chart-slot" :id "home-chart"
-                    (str "<!-- step 7: last-month spending line chart -->"))))
+                    (str (render-home-chart default-id)))))
         (t
          (htm
           (:h1 (str "budget"))

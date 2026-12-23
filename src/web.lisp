@@ -172,9 +172,10 @@ the browser gets a PRG redirect with an error code, not a backtrace."
   (force-output *error-output*))
 
 ;;; ---------------------------------------------------------------------
-;;; Auth routes: register, login, logout — and a placeholder home that
-;;; step 6 replaces with the real one. The gate in the dispatcher below
-;;; lets through only these (plus /healthz) without a session.
+;;; Auth routes: register, login, logout. The gate in the dispatcher
+;;; below lets through only these (plus /healthz) without a session;
+;;; every other route requires one. The home route lives further down,
+;;; next to the pages it serves.
 ;;; ---------------------------------------------------------------------
 
 (defun render-login-page (error-p register-open-p)

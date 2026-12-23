@@ -41,10 +41,10 @@
                        (:td (if ended
                                 (htm (str "ended ") (esc ended))
                                 (htm (str (getf row :timeframe))))))))))
-            ;; Step 7 renders the per-budget spending-vs-target lines
-            ;; and the pie chart here, as inline SVG.
+            ;; Step 7: per-budget spending-vs-target lines and the
+            ;; spend-share pie — server-side SVG, zero JavaScript.
             (:section :class "chart-slot" :id "funds-charts"
-                      (str "<!-- step 7: per-budget spending-vs-target lines + pie chart -->"))))))))
+                      (str (render-funds-charts user-id)))))))))
 
 (defun render-funds-page (user-id &key user-name)
   (render-page "funds"

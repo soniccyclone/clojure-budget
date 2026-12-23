@@ -24,6 +24,11 @@
                (:file "src/domain/income")
                (:file "src/domain/leftover")
                (:file "src/domain/payday")
+               ;; Charts before templates: the templates call
+               ;; render-home-chart / render-funds-charts at runtime;
+               ;; compiling charts first keeps those symbols defined
+               ;; when the templates compile.
+               (:file "src/charts")
                ;; Templates before web.lisp: the routes call render-*
                ;; functions, and cl-who's htm/str/esc are macrolets —
                ;; every template function owns its own output context.
@@ -43,4 +48,5 @@
   :serial t
   :components ((:file "test/budget")
                (:file "test/domain")
+               (:file "test/charts")
                (:file "test/routes")))

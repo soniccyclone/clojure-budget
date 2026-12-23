@@ -283,11 +283,36 @@ main.auth {
 main.auth section.card { margin-top: 0; }
 
 /* ------------------------------------------------------------------
-   Chart slots. Step 7 fills these with server-side inline SVG;
-   the slots exist now so the pages already have their shapes.
+   Charts. Step 7 renders server-side inline SVG into these slots
+   (zero JS — Decisions 1 and 8). The SVG itself is raw markup from
+   charts.lisp; this is only the responsive shell, the caption, and
+   the legend.
    ------------------------------------------------------------------ */
 
 section.chart-slot { margin: 1rem 0; }
+section.chart-slot svg { max-width: 100%; height: auto; display: block; }
+
+.chart-caption {
+  font-size: 0.8rem;
+  opacity: 0.75;
+  margin: 0.35rem 0 0;
+}
+
+.chart-legend {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+.chart-legend li { margin: 0.3rem 0; }
+.chart-swatch {
+  display: inline-block;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 2px;
+  margin-right: 0.45rem;
+  vertical-align: -0.1em;
+}
 
 footer.site {
   max-width: 60rem;
