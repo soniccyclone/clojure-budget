@@ -22,6 +22,7 @@
                (:file "src/domain/transactions")
                (:file "src/domain/income")
                (:file "src/domain/leftover")
+               (:file "src/domain/payday")
                (:file "src/web")))
 
 (defsystem "budget/test"

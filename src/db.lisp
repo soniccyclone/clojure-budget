@@ -151,8 +151,11 @@ at boot from run.lisp; safe to call twice."
 (defmacro with-db ((db) &body body)
   "Evaluate BODY holding the database mutex, with DB bound to the open
 connection. Every query in the app queues behind this lock — one
-connection, many threads, no surprises."
-  `(bt:with-lock-held (*db-lock*)
+connection, many threads, no surprises. The RECURSIVE variant of
+with-lock-held: reading inside a with-db-transaction (the payday
+engine's domain calls) re-enters on the same thread, and a plain
+lock would signal \"Recursive lock attempt\"."
+  `(bt:with-recursive-lock-held (*db-lock*)
      (let ((,db (db)))
        ,@body)))
 

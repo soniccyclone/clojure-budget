@@ -232,6 +232,35 @@ ningle binds it as *session*."
         (perform-logout!)
         (redirect "/login")))
 
+(setf (ningle:route *app* "/payday" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              ;; the dispatcher's gate catches this first; the route
+              ;; defends itself anyway
+              (redirect "/login")
+              (let ((source-id (param "income-source-id" params))
+                    (date (param "payday-date" params))
+                    (note (param "note" params)))
+                (handler-case
+                    (progn
+                      ;; The p.3 form: a source dropdown, a date field
+                      ;; defaulting to today, an optional note. Garbage
+                      ;; in any field is a refusal, not a 500.
+                      (process-payday
+                       user-id
+                       (parse-integer source-id)
+                       :payday-date (if (blank-string-p date) nil date)
+                       :note (if (blank-string-p note) nil note))
+                      (redirect "/"))
+                  (error (c)
+                    ;; PRG: a refusal bounces home with a marker the
+                    ;; real home page (step 6) will surface. The cause
+                    ;; goes to the server log, where causes belong.
+                    (format *error-output* "~&budget: payday refused: ~A~%" c)
+                    (force-output *error-output*)
+                    (redirect "/?error=payday"))))))))
+
 (setf (ningle:route *app* "/")
       (lambda (params)
         (declare (ignore params))

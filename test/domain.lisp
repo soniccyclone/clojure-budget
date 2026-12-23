@@ -347,3 +347,225 @@ is the contract."
     (is (char= #\- (char s 7)))
     (is (every #'digit-char-p (subseq s 5 7)))
     (is (every #'digit-char-p (subseq s 8 10)))))
+
+;;; =====================================================================
+;;; Step 5 of the plan: the payday engine. allocate-paycheck is pure —
+;;; paycheck cents in, credit allocations out — so it gets tested
+;;; exhaustively: empty budgets, zero targets, residue, one budget,
+;;; over-subscribed paychecks, and the surplus rule (residue only,
+;;; never double-dipped). Then process-payday against the real schema.
+;;; =====================================================================
+
+(test allocate-empty-budgets-sends-everything-to-surplus
+  "No budgets yet: the whole paycheck is residue. This is the
+by-construction rule — residue goes to surplus, not into the void."
+  (is (equal '((9 . 200000))
+             (budget::allocate-paycheck 200000 nil :surplus-id 9))))
+
+(test allocate-without-surplus-drops-residue
+  "The pure function does not force a surplus budget — that is
+process-payday's job, which refuses to run without one. Documented
+here so the two layers' contracts don't blur."
+  (is (null (budget::allocate-paycheck 200000 nil))))
+
+(test allocate-single-budget-under-paid
+  "One budget, target below the paycheck: it gets its target, the
+residue goes to surplus."
+  (is (equal '((1 . 50000) (9 . 150000))
+             (budget::allocate-paycheck 200000 '((1 . 50000)) :surplus-id 9))))
+
+(test allocate-single-budget-exactly-paid
+  "Target equals paycheck: exact fill, zero residue, and no surplus
+row — zero allocations are dropped, the surplus row included."
+  (is (equal '((1 . 200000))
+             (budget::allocate-paycheck 200000 '((1 . 200000)) :surplus-id 9))))
+
+(test allocate-single-budget-over-paid
+  "Target above paycheck: the budget is capped at what exists. Over-
+subscribed paychecks do not invent money."
+  (is (equal '((1 . 200000))
+             (budget::allocate-paycheck 200000 '((1 . 500000)) :surplus-id 9))))
+
+(test allocate-fills-sequentially-in-order
+  "Creation order decides who gets paid when the paycheck runs out:
+first budget whole, second partial, third nothing. No residue left
+to give away."
+  (is (equal '((1 . 50000) (2 . 70000))
+             (budget::allocate-paycheck 120000
+                                        '((1 . 50000) (2 . 100000) (3 . 70000))
+                                        :surplus-id 9))))
+
+(test allocate-drops-zero-and-negative-targets
+  "A zero target gets no row (nothing happened, nothing to audit). A
+negative target counts as zero — it must not inflate the residue by
+negative-allocation arithmetic."
+  (is (equal '((2 . 100) (9 . 400))
+             (budget::allocate-paycheck 500
+                                        '((1 . 0) (2 . 100) (3 . 0) (4 . -999))
+                                        :surplus-id 9))))
+
+(test allocate-surplus-is-never-double-dipped
+  "The surplus budget rides in the list (it IS a budget row) but its
+target is ignored — it exists to catch residue, so it gets residue
+only, and its row lands last."
+  (is (equal '((1 . 50000) (2 . 10000) (9 . 140000))
+             (budget::allocate-paycheck 200000
+                                        '((1 . 50000) (9 . 30000) (2 . 10000))
+                                        :surplus-id 9))))
+
+(test allocate-zero-paycheck-allocates-nothing
+  "A $0 paycheck produces no rows at all: every allocation is zero
+and drops, residue is zero and drops. The payday row still exists —
+a payday happened — but the ledger stays clean."
+  (is (null (budget::allocate-paycheck 0 '((1 . 500)) :surplus-id 9))))
+
+(test allocate-negative-paycheck-signals
+  (signals error (budget::allocate-paycheck -1 nil :surplus-id 9)))
+
+(test allocate-preserves-fill-order
+  "Output order is fill order with the residue last — deterministic,
+so the tests above can be written as equalities."
+  (is (equal '((3 . 100) (1 . 200) (2 . 300))
+             (budget::allocate-paycheck 10000
+                                        '((3 . 100) (1 . 200) (2 . 300))))))
+
+;;; ---------------------------------------------------------------------
+;;; process-payday: the transaction that makes it real.
+;;; ---------------------------------------------------------------------
+
+(defun setup-payday-scenario (&key (paycheck 200000) (surplus-p t))
+  "A user with a Job income source, three budgets (Fun Money 50000,
+Gas 10000, Surplus 0), and — unless surplus-p is NIL — the surplus
+pointer set. Answers (values user source fun gas surplus)."
+  (let* ((user (fresh-test-user))
+         (source (budget::create-income-source! user "Job" paycheck "biweekly"))
+         (fun (budget::create-budget! user "Fun Money" 50000 "weekly"))
+         (gas (budget::create-budget! user "Gas" 10000 "weekly"))
+         (surplus (budget::create-budget! user "Surplus" 0 "weekly")))
+    (when surplus-p
+      (budget::set-surplus-budget! user surplus))
+    (values user source fun gas surplus)))
+
+(test process-payday-fills-the-envelopes
+  "The whole flow in one test: the paycheck lands in the envelopes in
+creation order, the residue lands in surplus, and every credit is an
+auditable row — automated, keyed to the payday, described with the
+income source's name, dated the payday's date (Decision 6)."
+  (with-test-db ()
+    (multiple-value-bind (user source fun gas surplus)
+        (setup-payday-scenario)
+      (let ((payday-id (budget::process-payday user source
+                                               :payday-date "2026-07-10"
+                                               :note "summer")))
+        (is (integerp payday-id))
+        ;; envelopes: targets filled, residue to surplus
+        (is (= 50000 (budget::leftover-cents fun)))
+        (is (= 10000 (budget::leftover-cents gas)))
+        (is (= 140000 (budget::leftover-cents surplus)))
+        (budget::with-db (d)
+          ;; the payday row: date, note, source
+          (let ((row (first (sqlite:execute-to-list
+                             d "SELECT payday_date, note, income_source_id
+                                FROM paydays WHERE id = ?" payday-id))))
+            (is (equal "2026-07-10" (first row)))
+            (is (equal "summer" (second row)))
+            (is (= source (third row))))
+          ;; the credits: three of them, right amounts, right flags
+          (let ((rows (sqlite:execute-to-list
+                       d "SELECT amount_cents, description, automated, tx_date
+                          FROM transactions WHERE payday_id = ? ORDER BY id"
+                       payday-id)))
+            (is (= 3 (length rows)))
+            (is (equal '(50000 10000 140000) (mapcar #'first rows)))
+            (is (every (lambda (row) (equal "Job" (second row))) rows))
+            (is (every (lambda (row) (= 1 (third row))) rows))
+            (is (every (lambda (row) (equal "2026-07-10" (fourth row))) rows))))))))
+
+(test process-payday-defaults-the-date-to-today
+  (with-test-db ()
+    (multiple-value-bind (user source) (setup-payday-scenario)
+      (let ((payday-id (budget::process-payday user source)))
+        (budget::with-db (d)
+          (let ((row (first (sqlite:execute-to-list
+                             d "SELECT payday_date FROM paydays WHERE id = ?"
+                             payday-id))))
+            (is (equal (budget::today-iso) (first row)))))))))
+
+(test process-payday-over-subscribed-pays-nothing-extra
+  "Budgets totaling more than the paycheck: early budgets fill, the
+rest get nothing, and there is no residue — surplus stays untouched."
+  (with-test-db ()
+    (let ((user (fresh-test-user)))
+      (let ((source (budget::create-income-source! user "Job" 200000 "biweekly"))
+            (fun (budget::create-budget! user "Fun Money" 150000 "weekly"))
+            (gas (budget::create-budget! user "Gas" 100000 "weekly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "weekly")))
+        (budget::set-surplus-budget! user surplus)
+        (budget::process-payday user source)
+        (is (= 150000 (budget::leftover-cents fun)))
+        (is (= 50000 (budget::leftover-cents gas)))
+        (is (= 0 (budget::leftover-cents surplus)))))))
+
+(test process-payday-twice-accumulates
+  "Decision 7 again, at the payday level: two paydays are two sets
+of credits, and leftover is the running total. No envelopes refill,
+no resets — the ledger is the truth."
+  (with-test-db ()
+    (multiple-value-bind (user source fun) (setup-payday-scenario)
+      (budget::process-payday user source)
+      (budget::process-payday user source)
+      (is (= 100000 (budget::leftover-cents fun))))))
+
+(test process-payday-refuses-a-foreign-source
+  "One user's paycheck source is not another's to press Pay Day with.
+And the refusal leaves nothing behind — no payday row, no credits."
+  (with-test-db ()
+    (let ((u1 (fresh-test-user "one"))
+          (u2 (fresh-test-user "two")))
+      (let ((source (budget::create-income-source! u2 "Job" 200000 "biweekly")))
+        ;; u1 has no budgets and no surplus — the source-ownership
+        ;; check fires first, so that is all this needs
+        (signals error (budget::process-payday u1 source))
+        (budget::with-db (d)
+          (is (= 0 (first (first (sqlite:execute-to-list
+                                  d "SELECT count(*) FROM paydays")))))
+          (is (= 0 (first (first (sqlite:execute-to-list
+                                  d "SELECT count(*) FROM transactions"))))))))))
+
+(test process-payday-refuses-without-a-surplus-budget
+  "Residue has somewhere to go by construction. A user who never set
+a surplus budget gets a refusal, not a silent loss — and again, the
+refusal writes nothing."
+  (with-test-db ()
+    (multiple-value-bind (user source) (setup-payday-scenario :surplus-p nil)
+      (signals error (budget::process-payday user source))
+      (budget::with-db (d)
+        (is (= 0 (first (first (sqlite:execute-to-list
+                                d "SELECT count(*) FROM paydays")))))))))
+
+(test process-payday-refuses-a-dead-surplus-budget
+  "A soft-deleted surplus budget ended (p.7); residue pointing at it
+would land on a finished envelope. Refusal."
+  (with-test-db ()
+    (multiple-value-bind (user source fun gas surplus)
+        (setup-payday-scenario)
+      (declare (ignore fun gas))
+      (budget::soft-delete-budget! surplus)
+      (signals error (budget::process-payday user source)))))
+
+(test process-payday-refuses-a-garbage-date
+  "The column stores TEXT and the ledger sorts on it; 'July 10th'
+would poison the sort. The writer checks the shape."
+  (with-test-db ()
+    (multiple-value-bind (user source) (setup-payday-scenario)
+      (signals error (budget::process-payday user source :payday-date "July 10th"))
+      (signals error (budget::process-payday user source :payday-date "2026-7-10"))
+      (signals error (budget::process-payday user source :payday-date "")))))
+
+(test iso-date-p-knows-the-shape
+  (is-true (budget::iso-date-p "2026-07-10"))
+  (is-false (budget::iso-date-p "2026-7-10"))
+  (is-false (budget::iso-date-p "2026-07-1O"))  ; letter O, not zero
+  (is-false (budget::iso-date-p "20ab-10-10"))
+  (is-false (budget::iso-date-p ""))
+  (is-false (budget::iso-date-p nil)))
