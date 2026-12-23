@@ -17,10 +17,17 @@
   :components ((:file "src/package")
                (:file "src/db")
                (:file "src/auth")
+               (:file "src/domain/dates")
+               (:file "src/domain/budgets")
+               (:file "src/domain/transactions")
+               (:file "src/domain/income")
+               (:file "src/domain/leftover")
                (:file "src/web")))
 
 (defsystem "budget/test"
   :description "Tests for the budget app."
   :depends-on ("budget"
                "fiveam")
-  :components ((:file "test/budget")))
+  :serial t
+  :components ((:file "test/budget")
+               (:file "test/domain")))
