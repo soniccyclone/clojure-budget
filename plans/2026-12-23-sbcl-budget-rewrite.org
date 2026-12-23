@@ -1,0 +1,168 @@
+#+TITLE: Rip it out and rebuild: the budget app in Common Lisp
+#+OPTIONS: toc:2 num:nil ^:nil
+#+DATE: 2026-12-23
+#+SETUPFILE: ~/.claude/skills/org-plan/themes/default.setup
+
+* Goal
+The Clojure prototype never left the delivery room. What's in this repo is a Pencil PDF, a schema held together with AFTER triggers and hope, and two docker-compose files. Fine — nothing of value was lost. We rebuild it the way the AI Lab would have: *one SBCL process, one SQLite file, server-rendered HTML, money as integer cents*. Every page from the prototype gets built. Hasura dies. ClojureScript dies. The Postgres daemon becomes a museum exhibit. The trigger-maintained cache table dies screaming. A budget app is a ledger, a few forms, and two charts. It should fit in one head and one sitting — that's the whole point.
+
+* Findings
+What's actually here, and what it means:
+
+- *There is no Clojure code.* The repo holds ~prototyping/budget app.pdf~ (9-page Pencil export — that PDF *is* the requirements doc), a first-draft schema in ~postgresql_schema/~, and compose files in ~utility/~. So this is greenfield, not a port. Good news: no legacy code to mourn.
+- *The prototype is better than the code.* Page by page, it actually specifies a product:
+  - *p.1 home* — the default budget's leftover, front and center. "Fun Money" as the most important link. Buttons: "Enter Expense" and "Pay Day!!". A stock-style chart of the last month's spending. Note what's =not= here: no automation, no guessing at paydays. The prototype says it outright — the user gets the dopamine hit of pressing the button themselves. Respect.
+  - *p.2 enter expense* — amount pre-filled with =$0.00=, budget dropdown pre-filled with the default budget, HTML5 date defaulting to today, description. Fastest possible path from "I bought something" to it being recorded.
+  - *p.3 pay day* — pick the income source, date defaults to today, and the page should be "very pretty and fun for maximum user dopamine". This is a spec for a =reward screen=. Few requirement docs say that out loud.
+  - *p.4 income + budget plan* — multiple income sources with paycheck timeframes (weekly/bi-weekly/monthly); a default budget; a surplus budget that receives whatever's left of each paycheck, allocated by =percent= because the prototype itself notes this "prevents rounding errors". Budgets have a name, an amount, a timeframe, and an optional default description ("I certainly don't care which gas station"). Hidden feature: change a budget's timeframe and the amount rescales — plug in a yearly salary, flip to bi-weekly, done.
+  - *p.5-6 history + edit* — every transaction editable going back as far as you want; edits recalculate everything. (The prototype's dirty-flag cache idea is a solution to a cache it doesn't need — see Decisions.)
+  - *p.7 funds* — leftover per budget, spending-vs-budget lines, piecharts, and deleted budgets retained: they just end on the day they're deleted. History is sacred.
+- *The schema is the garbage.* Specifically:
+  - =money= columns everywhere. Postgres's money type is locale-dependent fixed-point that application code has to baby. Replace with integer cents and never think about it again.
+  - A =budget_value= cache table maintained by three AFTER triggers (~postgresql_schema/triggers/~) that increment a leftover number forever. Incremental caches drift. They drift =more= when a trigger is missed or a bulk update lands. And here it's a cache of a SUM — at personal-ledger scale the SUM *is* the cache.
+  - =NOT VALID= foreign keys, primary keys on =user_id= alone for the default/surplus tables, =income= with no =user_id= at all, transactions reaching the user only by wandering through budgets, and a password column that's… just text.
+  - Payday credits have no first-class home. The p.9 note says they'd be ledger rows flagged =automated=, but no table ties a paycheck to the allocations it produced. Unauditable money is not money.
+- *The compose files in ~utility/~ are now museum pieces.* Both the Postgres and the Hasura stack existed to solve "database as a service" — and a single-user app on a plugged-in laptop has no service to run. The database is a file now.
+- *Toolchain*: SBCL 2.6.11 is installed on this box. Quicklisp isn't (one-line bootstrap, step 1). Emacs is there for rendering this very document, which is poetic.
+
+* Decisions
+Assumptions I'm making, stated plainly so you can veto them:
+
+1. *Server-rendered HTML. No SPA.* Every prototype page is a form or a table plus two charts. Ningle + CL-WHO serves them. JavaScript is two optional things: vendored htmx (one script tag, ~14kb, no build step) for fragment swaps, and chart glue. htmx is enhancement only — every interactive element carries its native HTML twin, so with JS off the app is exactly the server-rendered thing the prototype specified (Decision 8). The prototype's p.8 tri-tier architecture (ClojureScript → Hasura → Clojure auth API) existed to solve a problem this app doesn't have.
+2. *Money is integer cents (=bigint=).* Exact arithmetic, no locale, no floats, no rounding surprises. When a paycheck doesn't divide evenly, the residue goes to the surplus budget — by construction, not by apology.
+3. *The transactions table is the ledger, and the ledger is the truth.* Leftover amounts are computed on read with =SUM(amount_cents) GROUP BY budget_id=. No cache table, no triggers, no dirty flag. The dirty-flag idea (p.5, p.9) only exists to invalidate a cache we're not building. A personal ledger of a few thousand rows aggregates in under a millisecond; =EXPLAIN= it if you don't believe me.
+4. *SQLite, one file.* The app runs on a laptop you leave plugged in and reach over your own tailnet: single user, single machine, local disk. That's exactly the topology SQLite was built for — no daemon, no compose, =PRAGMA foreign_keys=ON= and WAL mode, and the entire database is one file you back up with =cp=. The NFS war story never fires because the file never touches a network mount. If that topology ever changes, that's the day we revisit Postgres.
+5. *Auth*: session cookie, PBKDF2-SHA256 password hashing via ironclad. No JWT, no separate auth service, no password column that's just text.
+6. *A payday is a row.* One =paydays= row per paycheck, plus N credit transactions flagged =automated= with a foreign key back to the payday. The ledger stays auditable, and if you ever need to know why Fun Money has $83 you didn't expect, the answer is one query away. The UI warns you before editing automated rows, per p.9.
+7. *Leftover is cumulative since budget creation.* The prototype never specifies period rollover, so timeframes are used for paycheck math and the rescale feature only. If you want envelopes that refill each paycheck, that's a real feature — flag it and it's a change to =leftover.lisp=, not the schema.
+8. *No-JS is a feature, not a fallback.* Every hx-* attribute ships with its native twin — =action=+/=method= on forms, =href= on links — and routes branch on the =HX-Request: true= header: htmx gets a fragment, a plain POST gets Post/Redirect/Get (=302= to the page that shows the result). With JavaScript off every page works: forms record, the history edit link loads a full-page form, history reads. Only the charts go dark (Highcharts is JS regardless), and a =<noscript>= spending table covers that. This rule is binding on all future work and lives in ~AGENTS.md~ under "Project standards"; step 8 mirrors it into the README so humans read the same rules.
+
+* Payday flow
+Step with the buttons or the arrow keys. The cards show what each store holds after the highlighted step.
+
+#+INCLUDE: "~/.claude/skills/org-plan/diagrams/sequence.html" export html
+#+BEGIN_EXPORT html
+<div id="payday">Diagram did not render: open the browser console.</div>
+<script>
+orgPlanSequence('payday', {
+  lanes: [
+    {id: 'user', label: 'User', sub: 'browser'},
+    {id: 'web', label: 'SBCL app', sub: 'ningle'},
+    {id: 'pg', label: 'SQLite'}
+  ],
+  phases: {
+    setup: {label: '0 · Setup (once)', tag: 'spec · not built yet'},
+    payday: {label: '1 · Press "Pay Day!!"', tag: 'spec · not built yet'},
+    view: {label: '2 · See the result', tag: 'spec · not built yet'}
+  },
+  stores: [{id: 'pg', label: 'SQLite'}, {id: 'ui', label: 'SBCL app'}],
+  init: {pg: 'users: nathan\nbudgets: none\nincome_sources: none\npaydays: none\ntransactions: none', ui: 'login page'},
+  startLabel: 'Before setup',
+  steps: [
+    {ph: 'setup', from: 'user', to: 'web', tag: 'spec', label: 'POST /income {Job, $2000, bi-weekly}'},
+    {ph: 'setup', from: 'web', to: 'pg', tag: 'spec', label: 'INSERT income_sources',
+     state: {pg: 'income_sources: + Job $2000.00 bi-weekly'},
+     note: 'Prototype p.4: multiple income sources with paycheck timeframes.'},
+    {ph: 'setup', from: 'user', to: 'web', tag: 'spec', label: 'POST /budgets ×N {Fun Money $500, Gas $100, …}'},
+    {ph: 'setup', from: 'web', to: 'pg', tag: 'spec', label: 'INSERT budgets',
+     state: {pg: 'budgets: + Fun Money, + Gas, + Surplus'}},
+    {ph: 'payday', from: 'user', to: 'web', tag: 'browser', label: 'POST /payday {source: Job, date: today}',
+     note: 'Prototype p.3: date defaults to today, source is a dropdown, manual on purpose.'},
+    {ph: 'payday', from: 'web', to: 'web', tag: 'spec', label: 'allocate: pct × paycheck per budget | residue → surplus budget',
+     note: 'domain/payday.lisp, a pure function. Prototype p.4: percent allocation "prevents rounding errors" — residue goes to surplus by construction.'},
+    {ph: 'payday', from: 'web', to: 'pg', tag: 'spec', label: 'BEGIN · INSERT paydays · INSERT transactions (automated = t) · COMMIT',
+     state: {pg: 'paydays: +1\ntransactions: + one credit per budget'},
+     note: 'Ledger stays the single source of truth; the automated flag mirrors prototype p.9.'},
+    {ph: 'payday', from: 'web', to: 'user', tag: 'spec', label: '302 → the pretty "Pay Day" home', state: {ui: 'home, fresh leftovers'}},
+    {ph: 'view', from: 'user', to: 'web', tag: 'browser', label: 'GET /'},
+    {ph: 'view', from: 'web', to: 'pg', tag: 'spec', label: 'SELECT budget_id, SUM(amount_cents) GROUP BY budget_id',
+     note: 'Leftover computed on read — this query replaces budget_value + all three triggers in postgresql_schema/triggers/.'},
+    {ph: 'view', from: 'web', to: 'user', tag: 'spec', label: 'home: Fun Money $xxx', state: {ui: 'home shows leftovers + last-month chart'}}
+  ]
+});
+</script>
+#+END_EXPORT
+
+* Schema
+New schema in ~src/schema/schema.sql~, applied idempotently at boot. Five tables, no triggers, no cache, SQLite dialect:
+
+#+begin_src sql
+PRAGMA foreign_keys = ON;   -- per-connection; also set in db.lisp, shown here for honesty
+
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  name          TEXT UNIQUE NOT NULL,
+  pw_hash       TEXT NOT NULL,            -- PBKDF2-SHA256, salted. Not "text". A hash.
+  default_budget_id INTEGER REFERENCES budgets(id),
+  surplus_budget_id INTEGER REFERENCES budgets(id)
+);
+
+CREATE TABLE budgets (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  amount_cents  INTEGER NOT NULL,         -- per-paycheck allocation target
+  timeframe     TEXT NOT NULL CHECK (timeframe IN ('weekly','biweekly','monthly','yearly')),
+  default_description TEXT,               -- p.5: the "Gas" budget always enters "Gas"
+  deleted_at    TEXT                      -- p.7: deleted budgets end here; history retained
+);
+
+CREATE TABLE income_sources (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  amount_cents  INTEGER NOT NULL,
+  timeframe     TEXT NOT NULL CHECK (timeframe IN ('weekly','biweekly','monthly'))
+);
+
+CREATE TABLE paydays (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  income_source_id INTEGER NOT NULL REFERENCES income_sources(id),
+  payday_date     TEXT NOT NULL DEFAULT (date('now')),
+  note            TEXT
+);
+
+CREATE TABLE transactions (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  budget_id     INTEGER NOT NULL REFERENCES budgets(id),
+  amount_cents  INTEGER NOT NULL,         -- expenses negative, credits positive. Signed, always.
+  tx_date       TEXT NOT NULL DEFAULT (date('now')),
+  description   TEXT NOT NULL DEFAULT '',
+  automated     INTEGER NOT NULL DEFAULT 0,
+  payday_id     INTEGER REFERENCES paydays(id) ON DELETE SET NULL
+);
+
+CREATE INDEX idx_transactions_budget_date ON transactions (budget_id, tx_date);
+#+end_src
+
+Where it improves on the old schema, concretely: cents instead of =money=; =budget_value= and all three triggers gone; the =default_budget=/=surplus_budget= join tables collapsed into two nullable columns on =users=; =income= finally has a =user_id=; paydays get a table so allocations are auditable; =deleted_at= implements p.7's "retain deleted budgets". Dates are ISO-8601 =TEXT= (SQLite's date functions compare and sort them correctly, which is all a ledger needs), booleans are =INTEGER= 0/1. The user↔budget circular reference is handled the SQLite way: insert the user with NULL default/surplus columns, create the budgets, then =UPDATE users SET default_budget_id=…= — one extra statement, no deferrable-FK cleverness.
+
+* Plan
+New code lives at the repo root as an ordinary Lisp project. ~postgresql_schema/~ and ~prototyping/~ stay put as historical reference — the schema is a crime scene, leave the tape up.
+
+1. *Skeleton.* ~budget.asd~, ~src/package.lisp~, ~run.lisp~. Dependencies from Quicklisp: ningle, cl-who, sqlite, ironclad, local-time, quri, fiveam. One =GET /healthz= route, one passing test. Bootstrap Quicklisp on this box first (it's not installed; one line, needs network). Done when: ~sbcl --load run.lisp~ answers ~curl localhost:4242/healthz~.
+2. *DB layer.* ~src/db.lisp~ — open the SQLite file (path from an env var, default =budget.db= next to the app), =PRAGMA foreign_keys=ON= and =PRAGMA journal_mode=WAL= on every connection. ~src/schema/schema.sql~ applied idempotently at boot. Verify with =sqlite3 budget.db= and a =.schema= look-see.
+3. *Auth.* Register/login routes, PBKDF2 hashing in ~src/auth.lisp~, session-cookie middleware in ~src/web.lisp~. Everything except register/login requires a session. The old schema's =password=+=salt= columns as plaintext would be funny if it weren't standard practice.
+4. *Domain layer — pure functions, tested first.* ~src/domain/budgets.lisp= (CRUD, soft-delete, and =rescale-timeframe= for the p.4 hidden feature: amount × old-period/new-period), ~src/domain/transactions.lisp= (CRUD, sign convention: expenses negative, always), ~src/domain/income.lisp=, ~src/domain/leftover.lisp= (the SUM query from the diagram). Fiveam tests in ~test/~ before the wires exist. Money math gets tested like money math deserves.
+5. *Payday engine.* ~src/domain/payday.lisp=: =allocate-paycheck=, a pure function — paycheck cents in, list of credit allocations out, residue to the surplus budget. This is the heart of the app and it has no I/O, so it gets tested exhaustively: empty budgets, zero-percent budgets, residue cases, one-budget budgets. =POST /payday~ wraps it in a single transaction: the payday row plus its credit transactions, or nothing at all.
+6. *UI.* CL-WHO templates in ~src/templates/~ for: home (leftover, big Pay Day!! button, expense form, last-month chart), enter-expense (p.2's defaults, exactly), pay-day (p.3 — make it pretty, it's a dopamine page, take the assignment seriously), income management, budget planning (with timeframe rescale), history + edit (p.6 reuses the expense form pre-filled), funds (leftover table + charts). Static assets are vendored, not CDN'd — =htmx.min.js=, the app's CSS, chart glue — in ~src/static/~ served via hunchentoot's =handle-static-file~; the app should not need the internet to run its own budget. Every interactive element ships its native twin: the expense form carries =action="/expense" method="post"= alongside =hx-post=, and the history edit icon is a real =<a href>= that htmx enhances (=hx-get= + =hx-target=), so JS-off users get a full-page edit form instead of a dead span. Routes branch on the =HX-Request= header — fragment for htmx, =302= → home for plain POSTs (Decision 8).
+7. *Charts.* =GET /api/chart/spending= (daily spend, last month — home) and =GET /api/chart/funds= (per-budget spending vs target, plus pie data), rendered with Highcharts from CDN — the prototype's own choice, p.1 and p.7. Two endpoints, one library, no build step. Each chart mount gets a =<noscript>= fallback table of the underlying numbers, so the JS-off app still shows its history (Decision 8).
+8. *Housekeeping.* Rewrite ~README.org~ (it currently just says the repo moved to sr.ht — that's not documentation, that's a forwarding address), carrying a human-readable copy of the Project standards from ~AGENTS.md~ — the no-JS rule among them — so humans and agents read the same rules and neither drifts. Prune the Lein-era ~.gitignore~ for Lisp artifacts. Note both ~utility/~ compose files as vestigial.
+
+* Risks and open questions
+- *Period rollover* — does leftover reset each timeframe, or is it cumulative envelopes? The prototype never says. I assumed cumulative (Decision 7). If you want paycheck-sized envelopes that refill, that's a real concept and it changes =leftover.lisp=; tell me now, not in week three.
+- *Percent-of-paycheck budgets.* The prototype shows "$500 / 5%" side by side (p.4). The schema stores cents. If budgets should live as percentages of the paycheck, that's a second column and an allocation rule — left out until you ask.
+- Quicklisp isn't installed here; step 1 bootstraps it. Network required, no surprises beyond that.
+- Rescale mutates stored amounts in place. Transaction history is untouched (transactions are facts, not opinions), but rescaling twice may surprise. The tests pin the behavior so surprise becomes documented behavior.
+- *Backups.* One file means one =cp= — but a =cp= of a live WAL-mode database without =PRAGMA wal_checkpoint= or =.backup= can miss recent commits. The plan's backup story is a nightly =sqlite3 budget.db ".backup …"= cron line, not a bare copy. Cheap, correct, and it keeps the "your whole database is one file" promise honest.
+- *htmx as a dependency.* One vendored, readable, pinned file. If it ever rotted, the native-twin rule means stripping the hx-* attributes degrades the app to plain HTML — the dependency is optional by construction, which is the only kind of dependency a one-person project should carry.
+
+* Verification
+- =cd ~/code-stuff/clojure-budget && sbcl --load run.lisp= boots the app; =curl localhost:4242/healthz= answers.
+- =sbcl --eval '(ql:quickload :budget/test) (fiveam:run! :budget)'= — payday allocation, rescale, and leftover tests all green. No money function ships untested.
+- Manual pass: register → create income + budgets → enter an expense (home leftover drops) → press Pay Day!! (credits appear, leftover rises by exactly the percent math) → edit an old transaction (leftover recomputes — there is no cache to go stale, that's the point) → delete a budget (history retains it, per p.7).
+- Home renders the default-budget leftover with the last-month chart; funds renders per-budget lines and a piechart.
+- =sqlite3 budget.db "SELECT count(*) FROM transactions WHERE automated;"= confirms payday credits are tagged and traceable to a payday row.
+- Kill -9 the app mid-transaction, restart, and confirm the ledger is consistent — WAL mode earns its keep here.
+- JS-off pass: with JavaScript disabled (or =curl= with no =HX-Request= header), every form still records — a plain POST returns =302= to the page showing the result, the history edit link loads a full-page form, and only the chart mounts are empty (=<noscript>= tables present). The app is fully usable without executing a line of JavaScript.

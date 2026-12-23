@@ -20,12 +20,15 @@ If a deliverable reads like it's covering its ass, that's a bug. Fix it.
 
 - Docs in this repo are org files (`*.org`), not markdown. This file is
   the only markdown allowed here — config, not docs.
-- Plans are org files rendered through the org-plan skill, kept in
-  `~/.claude/plans/`, never committed into the project.
+- Plans are authored with the org-plan skill into `~/.claude/plans/`, then
+  copied into the repo's `plans/` directory and committed, so every plan is
+  tracked in source control and rendered on the site (`make site` / `make
+  open`). The committed `plans/*.org` is the source of truth; `site/` only
+  renders it.
 - The app is Common Lisp on SBCL. The rewrite plan lives at
-  `~/.claude/plans/2026-12-23-sbcl-budget-rewrite.org` (pending
-  approval). The old Clojure-era artifacts (`postgresql_schema/`,
-  `prototyping/`, `utility/`) stay as historical reference.
+  `plans/2026-12-23-sbcl-budget-rewrite.org` (pending approval). The old
+  Clojure-era artifacts (`postgresql_schema/`, `prototyping/`, `utility/`)
+  stay as historical reference.
 
 ## Project standards
 
@@ -42,7 +45,7 @@ Binding on every future change in this repo, plan or no plan:
   README mirrors them for humans. When they disagree, this file wins and
   the README gets fixed. Never grow a third copy.
 
-The plan at `~/.claude/plans/2026-12-23-sbcl-budget-rewrite.org` is the
-canonical pre-implementation record. Its settled decisions — integer-cents
-ledger, no triggers or caches, SQLite, server-rendered CL — are assumed
-here and graduate into the README at plan step 8.
+The plan at `plans/2026-12-23-sbcl-budget-rewrite.org` is the canonical
+pre-implementation record. Its settled decisions — integer-cents ledger, no
+triggers or caches, SQLite, server-rendered CL — are assumed here and
+graduate into the README at plan step 8.

@@ -1,14 +1,18 @@
-pom.xml
-pom.xml.asc
-*.jar
-*.class
-/lib/
-/classes/
-/target/
-/checkouts/
-.lein-deps-sum
-.lein-repl-history
-.lein-plugins/
-.lein-failures
-.nrepl-port
-.cpcache/
+# Site build output. Regenerated on every publish.
+site/www/
+site/gen/
+site/org/plans/
+
+# Plans are rendered to HTML beside the org file for local reading; the site builds its own copy.
+plans/*.html
+
+# Common Lisp / SQLite runtime artifacts (the app itself is future work — see plans/).
+*.fasl
+*.core
+budget.db
+budget.db-wal
+budget.db-shm
+
+# Editor noise
+*~
+.\#*
