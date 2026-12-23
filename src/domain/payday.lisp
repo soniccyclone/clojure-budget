@@ -58,17 +58,6 @@ source and the date — this function only writes the fact."
      user-id income-source-id payday-date note)
     (first (first (sqlite:execute-to-list d "SELECT last_insert_rowid()")))))
 
-(defun iso-date-p (s)
-  "The shape the ledger sorts on: YYYY-MM-DD. The schema stores dates
-as TEXT and promises SQLite's date functions compare them correctly —
-garbage in the column breaks that promise, so the writer checks."
-  (and (stringp s)
-       (= 10 (length s))
-       (char= #\- (char s 4))
-       (char= #\- (char s 7))
-       (loop for i in '(0 1 2 3 5 6 8 9)
-             always (digit-char-p (char s i)))))
-
 (defun process-payday (user-id income-source-id &key payday-date note)
   "Press the button: the paycheck lands in the envelopes, in ONE
 transaction — the payday row plus its credit transactions, or nothing

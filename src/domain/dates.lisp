@@ -17,3 +17,14 @@
       (decode-universal-time (get-universal-time))
     (declare (ignore second minute hour))
     (format nil "~4,'0D-~2,'0D-~2,'0D" year month date)))
+
+(defun iso-date-p (s)
+  "The shape the ledger sorts on: YYYY-MM-DD. The schema stores dates
+as TEXT and promises SQLite's date functions compare them correctly —
+garbage in the column breaks that promise, so the writers check."
+  (and (stringp s)
+       (= 10 (length s))
+       (char= #\- (char s 4))
+       (char= #\- (char s 7))
+       (loop for i in '(0 1 2 3 5 6 8 9)
+             always (digit-char-p (char s i)))))

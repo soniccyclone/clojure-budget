@@ -14,6 +14,12 @@
   "id, name, amount_cents, timeframe"
   "The income-source row shape, positional: (id name amount timeframe).")
 
+(defparameter +income-timeframes+
+  '("weekly" "biweekly" "monthly")
+  "The paycheck frequencies the schema's income CHECK accepts — the
+payday math knows three, not four. The dropdown renders from this;
+the CHECK remains the source of truth.")
+
 (defun create-income-source! (user-id name amount-cents timeframe)
   "Insert an income source; answer the new row id. The schema's CHECK
 is the timeframe rule's source of truth — this function does not
@@ -60,3 +66,10 @@ paydays point at it, and the ledger keeps pointing at history."
     (unless (sqlite:execute-to-list d "SELECT 1 FROM income_sources WHERE id = ?" id)
       (error "no income source with id ~D" id))
     (sqlite:execute-non-query d "DELETE FROM income_sources WHERE id = ?" id)))
+
+(defun income-source-belongs-to-user-p (id user-id)
+  "T when ID is one of USER-ID's income sources. Same reason as
+budget-belongs-to-user-p: the mutating routes check before they write."
+  (with-db (d)
+    (sqlite:execute-to-list
+     d "SELECT 1 FROM income_sources WHERE id = ? AND user_id = ?" id user-id)))

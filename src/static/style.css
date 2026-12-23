@@ -1,0 +1,298 @@
+/* ===================================================================
+   budget — the entire stylesheet. No JavaScript ships anywhere in
+   this app, so every pixel of behavior you see is either markup or
+   this file. System fonts, integer-cents honesty, one accent color.
+   =================================================================== */
+
+:root {
+  --ink: #1a1a2e;
+  --paper: #fafaf7;
+  --card: #ffffff;
+  --line: #d8d8d0;
+  --accent: #2a6f6f;
+  --accent-dark: #1e4f4f;
+  --money: #14532d;
+  --money-bad: #7f1d1d;
+  --error-bg: #fdeaea;
+  --error-ink: #7f1d1d;
+  --dopamine: #b45309;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  line-height: 1.5;
+}
+
+main {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+h1 { font-size: 1.6rem; margin: 0.5rem 0 1rem; }
+h2 { font-size: 1.2rem; margin: 1.5rem 0 0.5rem; }
+
+a { color: var(--accent); }
+
+/* ------------------------------------------------------------------
+   The nav bar: links, plus the one logout form. Tabs on top, per the
+   prototype's own note (p.1) — submit buttons live at page bottoms.
+   ------------------------------------------------------------------ */
+
+header.site {
+  background: var(--ink);
+  color: var(--paper);
+  padding: 0.5rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+header.site .brand {
+  font-weight: 700;
+  font-size: 1.1rem;
+  color: var(--paper);
+  text-decoration: none;
+}
+
+header.site nav { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+
+header.site nav a {
+  color: var(--paper);
+  text-decoration: none;
+  padding: 0.2rem 0.4rem;
+  border-radius: 4px;
+}
+
+header.site nav a:hover { background: rgba(255, 255, 255, 0.15); }
+
+header.site nav a.active {
+  background: var(--accent);
+  font-weight: 600;
+}
+
+header.site .who {
+  margin-left: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+header.site .who form { display: inline; }
+
+/* ------------------------------------------------------------------
+   Error banners. PRG means a refused POST lands you back on the page
+   that can explain itself; this is that explanation.
+   ------------------------------------------------------------------ */
+
+p.error, .error-banner {
+  background: var(--error-bg);
+  color: var(--error-ink);
+  border: 1px solid var(--error-ink);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin: 0.75rem 0;
+}
+
+p.ok {
+  background: #e7f2e7;
+  color: var(--money);
+  border: 1px solid var(--money);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin: 0.75rem 0;
+}
+
+/* ------------------------------------------------------------------
+   Cards and sections.
+   ------------------------------------------------------------------ */
+
+section.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1rem;
+  margin: 1rem 0;
+}
+
+/* The home page's headline number: the default budget's leftover,
+   front and center (p.1). */
+p.leftover {
+  font-size: 2rem;
+  font-weight: 700;
+  margin: 0.5rem 0;
+}
+
+p.leftover .amount { font-variant-numeric: tabular-nums; }
+
+.positive { color: var(--money); }
+.negative { color: var(--money-bad); }
+
+/* Big friendly buttons — links styled as buttons, because every
+   interaction in this app is a link or a form. */
+a.button, button {
+  display: inline-block;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.5rem 1rem;
+  font-size: 1rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.button:hover, button:hover { background: var(--accent-dark); }
+
+button.small, a.button.small {
+  font-size: 0.8rem;
+  padding: 0.25rem 0.6rem;
+}
+
+button.danger { background: var(--money-bad); }
+button.danger:hover { background: #5b1414; }
+
+/* The dopamine page (p.3): "very pretty and fun for maximum user
+   dopamine." One gradient, one big button, no restraint. */
+section.payday {
+  text-align: center;
+  background: linear-gradient(160deg, #fff7e6, #ffe9c7);
+  border: 2px solid var(--dopamine);
+}
+
+section.payday h1 { color: var(--dopamine); font-size: 2rem; }
+
+section.payday button {
+  background: var(--dopamine);
+  font-size: 1.3rem;
+  font-weight: 700;
+  padding: 0.75rem 2rem;
+}
+
+section.payday button:hover { background: #92400e; }
+
+section.payday form { margin: 1rem 0; }
+
+/* ------------------------------------------------------------------
+   Forms. Labeled fields; compact forms lay fields out inline so a
+   table row of controls fits in a table cell.
+   ------------------------------------------------------------------ */
+
+form label { display: block; font-size: 0.85rem; margin-top: 0.5rem; }
+
+form.inline label { display: inline-block; margin: 0 0.25rem 0 0; }
+
+form.inline input, form.inline select { margin-right: 0.5rem; }
+
+input, select, button, textarea {
+  font: inherit;
+}
+
+input[type="text"], input[type="password"], input[type="date"], input[type="number"], select {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.35rem 0.5rem;
+  background: #fff;
+}
+
+/* ------------------------------------------------------------------
+   Tables: history, funds, budget plan.
+   ------------------------------------------------------------------ */
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75rem 0;
+  background: var(--card);
+}
+
+th, td {
+  border: 1px solid var(--line);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+  vertical-align: middle;
+}
+
+th { background: #efefe8; }
+
+td.amount, th.amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+td.actions { white-space: nowrap; }
+
+td.actions form { display: inline; }
+
+tr.ended td { color: #6b6b60; font-style: italic; }
+
+.tag {
+  font-size: 0.7rem;
+  background: #efefe8;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 0.3rem;
+  color: #55554a;
+  font-style: normal;
+}
+
+/* ------------------------------------------------------------------
+   Budget plan page: one card per budget, the control forms laid out
+   inline within. Verbose markup is the price of zero JavaScript;
+   CSS keeps it readable.
+   ------------------------------------------------------------------ */
+
+section.budget-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0;
+}
+
+section.budget-card h3 { margin: 0 0 0.5rem; }
+
+section.budget-card .controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+
+.hint { font-size: 0.8rem; color: #55554a; margin: 0.25rem 0; }
+
+/* ------------------------------------------------------------------
+   Auth pages (login/register) — they carry no nav, so they get a
+   plain centered card.
+   ------------------------------------------------------------------ */
+
+main.auth {
+  max-width: 24rem;
+  margin: 4rem auto;
+}
+
+main.auth section.card { margin-top: 0; }
+
+/* ------------------------------------------------------------------
+   Chart slots. Step 7 fills these with server-side inline SVG;
+   the slots exist now so the pages already have their shapes.
+   ------------------------------------------------------------------ */
+
+section.chart-slot { margin: 1rem 0; }
+
+footer.site {
+  max-width: 60rem;
+  margin: 2rem auto 1rem;
+  padding: 0 1rem;
+  font-size: 0.75rem;
+  color: #8a8a80;
+}

@@ -164,3 +164,11 @@ engine sends residue here."
   (with-db (d)
     (first (first (sqlite:execute-to-list
                    d "SELECT surplus_budget_id FROM users WHERE id = ?" user-id)))))
+
+(defun budget-belongs-to-user-p (budget-id user-id)
+  "T when BUDGET-ID is one of USER-ID's budgets. The mutating routes
+check ownership before they write: a silent zero-row UPDATE across
+users is how tables grow ghosts."
+  (with-db (d)
+    (sqlite:execute-to-list
+     d "SELECT 1 FROM budgets WHERE id = ? AND user_id = ?" budget-id user-id)))

@@ -26,13 +26,16 @@ description automated payday-id).")
                  d "SELECT deleted_at FROM budgets WHERE id = ?" budget-id)))
       (and rows (null (caar rows))))))
 
-(defun add-expense! (budget-id amount-cents &key (description "") (tx-date (today-iso)))
+(defun add-expense! (budget-id amount-cents &key description tx-date)
   "Record money going out: the caller hands the magnitude, the ledger
-stores it negative. Answers the new transaction id."
+stores it negative. Answers the new transaction id. NIL description
+and tx-date mean \"defaults\": empty and today."
   (when (minusp amount-cents)
     (error "expense magnitude must not be negative (got ~D)" amount-cents))
   (unless (active-budget-p budget-id)
     (error "budget ~D does not exist or has ended" budget-id))
+  (setf description (or description ""))
+  (setf tx-date (or tx-date (today-iso)))
   (with-db (d)
     (sqlite:execute-non-query
      d "INSERT INTO transactions (budget_id, amount_cents, tx_date, description)
@@ -40,16 +43,18 @@ stores it negative. Answers the new transaction id."
      budget-id (- amount-cents) tx-date description)
     (first (first (sqlite:execute-to-list d "SELECT last_insert_rowid()")))))
 
-(defun add-credit! (budget-id amount-cents &key (description "") (tx-date (today-iso))
+(defun add-credit! (budget-id amount-cents &key description tx-date
                     automated payday-id)
   "Record money coming in, stored positive. The payday engine (step 5)
 calls this with :automated t and the payday's id — Decision 6: a
 payday is a row, and its allocations are auditable credits. Answers
-the new transaction id."
+the new transaction id. NIL description and tx-date mean defaults."
   (when (minusp amount-cents)
     (error "credit magnitude must not be negative (got ~D)" amount-cents))
   (unless (active-budget-p budget-id)
     (error "budget ~D does not exist or has ended" budget-id))
+  (setf description (or description ""))
+  (setf tx-date (or tx-date (today-iso)))
   (with-db (d)
     (sqlite:execute-non-query
      d "INSERT INTO transactions (budget_id, amount_cents, tx_date, description, automated, payday_id)
@@ -109,3 +114,33 @@ a fact."
     (unless (sqlite:execute-to-list d "SELECT 1 FROM transactions WHERE id = ?" id)
       (error "no transaction with id ~D" id))
     (sqlite:execute-non-query d "DELETE FROM transactions WHERE id = ?" id)))
+
+(defun find-user-transaction (id user-id)
+  "The transaction row for ID if it hangs off one of USER-ID's budgets,
+else NIL. The history routes never hand one user another's ledger:
+the join IS the ownership check."
+  (with-db (d)
+    (first (sqlite:execute-to-list
+            d "SELECT t.id, t.budget_id, t.amount_cents, t.tx_date, t.description, t.automated, t.payday_id
+               FROM transactions t
+               JOIN budgets b ON b.id = t.budget_id
+              WHERE t.id = ? AND b.user_id = ?"
+            id user-id))))
+
+(defun list-user-transactions (user-id &key limit)
+  "Every transaction across USER-ID's budgets, newest first — the
+history page (p.5). Joins budgets so the table can name the envelope;
+transactions of soft-deleted budgets are INCLUDED (history is sacred,
+p.7). Rows are positional: (id budget-name amount tx-date description
+automated)."
+  (with-db (d)
+    (let ((sql (format nil
+                 "SELECT t.id, b.name, t.amount_cents, t.tx_date, t.description, t.automated
+                    FROM transactions t
+                    JOIN budgets b ON b.id = t.budget_id
+                   WHERE b.user_id = ?
+                   ORDER BY t.tx_date DESC, t.id DESC~A"
+                 (if limit " LIMIT ?" ""))))
+      (if limit
+          (sqlite:execute-to-list d sql user-id limit)
+          (sqlite:execute-to-list d sql user-id)))))

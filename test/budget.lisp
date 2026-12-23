@@ -277,12 +277,17 @@ curl in the manual pass); this pins the route's own defense in depth."
     (is (equal "/login" (getf (second result) :location)))))
 
 (test home-route-greets-the-session-user
-  (let ((session (make-hash-table :test 'equal)))
-    (setf (gethash "user-id" session) 1)
-    (setf (gethash "user-name" session) "nathan")
-    (let ((result (lack.component:call *app* (test-env "/" :session session))))
-      (is (= 200 (first result)))
-      (is (search "nathan" (budget::render-lack-body (third result)))))))
+  ;; The real home page (step 6) queries the ledger for the default
+  ;; budget's leftover, so the test seeds one — the placeholder it
+  ;; replaced never touched the database.
+  (with-test-db ()
+    (let ((user-id (budget::create-user! "nathan" "hunter2")))
+      (let ((session (make-hash-table :test 'equal)))
+        (setf (gethash "user-id" session) user-id
+              (gethash "user-name" session) "nathan")
+        (let ((result (lack.component:call *app* (test-env "/" :session session))))
+          (is (= 200 (first result)))
+          (is (search "nathan" (budget::render-lack-body (third result)))))))))
 
 (test login-page-renders-the-error-branch
   "The PRG error path must actually render: a 500 here once shipped

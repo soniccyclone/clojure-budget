@@ -325,12 +325,16 @@ ledger says, and p.7 retains it."
           (let ((second-row (second rows)))
             (is (equal "Gas" (getf second-row :name)))
             (is (= 0 (getf second-row :leftover-cents)))))
-        ;; soft-delete: excluded by default, retained on request
+        ;; soft-delete: excluded by default, retained on request —
+        ;; and :deleted-at says when it ended (p.7)
         (budget::soft-delete-budget! gas)
         (is (= 1 (length (budget::all-leftovers user))))
         (let ((rows (budget::all-leftovers user :include-deleted-p t)))
           (is (= 2 (length rows)))
-          (is (equal "Gas" (getf (second rows) :name))))))))
+          (is (equal "Gas" (getf (second rows) :name)))
+          (is (null (getf (first rows) :deleted-at)))
+          (is-true (getf (second rows) :deleted-at)
+                   "a soft-deleted budget's row carries its end date"))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Dates.
@@ -569,3 +573,135 @@ would poison the sort. The writer checks the shape."
   (is-false (budget::iso-date-p "20ab-10-10"))
   (is-false (budget::iso-date-p ""))
   (is-false (budget::iso-date-p nil)))
+
+;;; =====================================================================
+;;; Step 6 of the plan: the UI's domain support. The browser speaks
+;;; dollars and the ledger speaks cents, so the translators get tested
+;;; like the rest of the money math; the history queries get tested
+;;; because the history page renders straight off them.
+;;; =====================================================================
+
+(test parse-dollars-round-trips-exactly
+  "The amount field submits dollars; the ledger stores cents. The
+translation is integer string arithmetic rounded half-up — the same
+convention rescale uses — never the reader's float opinion."
+  (is (= 0 (budget::parse-dollars-to-cents "0.00")))
+  (is (= 1234 (budget::parse-dollars-to-cents "12.34")))
+  (is (= 1200 (budget::parse-dollars-to-cents "12")))
+  (is (= 1250 (budget::parse-dollars-to-cents "12.5")))
+  (is (= 50 (budget::parse-dollars-to-cents ".5")))
+  (is (= -1234 (budget::parse-dollars-to-cents "-12.34")))
+  (is (= 1234 (budget::parse-dollars-to-cents "$12.34")))
+  (is (= 123450 (budget::parse-dollars-to-cents "1,234.5")))
+  (is (= 700 (budget::parse-dollars-to-cents "  7.00  ")))
+  ;; half-up past the second decimal: 1.005 -> 101, 1.004 -> 100
+  (is (= 101 (budget::parse-dollars-to-cents "1.005")))
+  (is (= 100 (budget::parse-dollars-to-cents "1.004")))
+  ;; round-trip: formatting then parsing gives back the cents
+  (dolist (cents '(0 1 -1 99 100 101 1234 -1234 999999999))
+    (is (= cents (budget::parse-dollars-to-cents (budget::format-dollars cents))))))
+
+(test parse-dollars-refuses-garbage
+  "A hand-crafted POST is not a form submission. Anything that is not
+a dollar amount is a refusal, loudly — a silent zero in a ledger is
+worse than an error page."
+  (dolist (garbage '("" "   " "abc" "12abc" "$" "$$" "1.2.3" "12 34"
+                     "NaN" "()" "#x1F" "1e3" "--5" "+"))
+    (signals error (budget::parse-dollars-to-cents garbage))))
+
+(test format-dollars-is-what-humans-read
+  (is (equal "$12.34" (budget::format-dollars 1234)))
+  (is (equal "-$12.34" (budget::format-dollars -1234)))
+  (is (equal "$0.05" (budget::format-dollars 5)))
+  (is (equal "$0.00" (budget::format-dollars 0)))
+  (is (equal "$1.00" (budget::format-dollars 100)))
+  (is (equal "-$0.05" (budget::format-dollars -5)))
+  (is (equal "$12345.67" (budget::format-dollars 1234567))))
+
+(test find-user-transaction-checks-ownership
+  "The history edit routes never hand one user another's ledger: the
+join IS the ownership check. A transaction that exists but belongs to
+somebody else answers NIL, exactly like one that does not exist."
+  (with-test-db ()
+    (let* ((u1 (fresh-test-user "one"))
+           (u2 (fresh-test-user "two"))
+           (b1 (budget::create-budget! u1 "Mine" 10000 "weekly"))
+           (b2 (budget::create-budget! u2 "Theirs" 10000 "weekly"))
+           (tx1 (budget::add-expense! b1 500 :description "mine"))
+           (tx2 (budget::add-expense! b2 600 :description "theirs"))
+           (row (budget::find-user-transaction tx1 u1)))
+      ;; own transaction: found, with the full row
+      (is (= tx1 (first row)))
+      (is (= b1 (second row)))
+      (is (= -500 (third row)))
+      ;; somebody else's: NIL, not the row
+      (is (null (budget::find-user-transaction tx1 u2)))
+      (is (null (budget::find-user-transaction tx2 u1)))
+      ;; nonexistent: also NIL
+      (is (null (budget::find-user-transaction 999999 u1))))))
+
+(test list-user-transactions-is-the-history-page
+  "Newest first across all of the user's budgets — and the transactions
+of a soft-deleted budget are INCLUDED, because history is sacred
+(p.7). Another user's rows never appear."
+  (with-test-db ()
+    (let* ((u1 (fresh-test-user "one"))
+           (u2 (fresh-test-user "two"))
+           (b1 (budget::create-budget! u1 "Fun Money" 10000 "weekly"))
+           (b2 (budget::create-budget! u1 "Gas" 10000 "weekly"))
+           (b3 (budget::create-budget! u2 "Theirs" 10000 "weekly")))
+      (budget::add-expense! b1 100 :description "old" :tx-date "2026-07-01")
+      (budget::add-expense! b2 200 :description "middle" :tx-date "2026-07-02")
+      (budget::add-credit! b1 5000 :description "new" :tx-date "2026-07-03")
+      (budget::add-expense! b3 999 :description "not-mine" :tx-date "2026-07-04")
+      ;; newest first, across budgets, never the other user's
+      (let ((rows (budget::list-user-transactions u1)))
+        (is (= 3 (length rows)))
+        (is (equal "new" (fifth (first rows))))
+        (is (= 5000 (third (first rows))))
+        (is (equal "Fun Money" (second (first rows))))
+        (is (equal "middle" (fifth (second rows))))
+        (is (equal "old" (fifth (third rows)))))
+      ;; :limit takes from the top
+      (is (= 2 (length (budget::list-user-transactions u1 :limit 2))))
+      ;; soft-delete the budget: its history stays in the table
+      (budget::soft-delete-budget! b1)
+      (let ((rows (budget::list-user-transactions u1)))
+        (is (= 3 (length rows)))
+        (is (equal "new" (fifth (first rows))))))))
+
+(test ownership-predicates-know-their-rows
+  "The mutating routes gate on these: a budget or income source that
+is not the user's is not theirs to rescale, update, or delete."
+  (with-test-db ()
+    (let* ((u1 (fresh-test-user "one"))
+           (u2 (fresh-test-user "two"))
+           (b1 (budget::create-budget! u1 "Mine" 10000 "weekly"))
+           (b2 (budget::create-budget! u2 "Theirs" 10000 "weekly"))
+           (i1 (budget::create-income-source! u1 "Job" 200000 "biweekly"))
+           (i2 (budget::create-income-source! u2 "Other" 100000 "weekly")))
+      (is-true (budget::budget-belongs-to-user-p b1 u1))
+      (is-false (budget::budget-belongs-to-user-p b1 u2))
+      (is-false (budget::budget-belongs-to-user-p b2 u1))
+      (is-false (budget::budget-belongs-to-user-p 999999 u1))
+      (is-true (budget::income-source-belongs-to-user-p i1 u1))
+      (is-false (budget::income-source-belongs-to-user-p i1 u2))
+      (is-false (budget::income-source-belongs-to-user-p i2 u1))
+      (is-false (budget::income-source-belongs-to-user-p 999999 u1)))))
+
+(test expense-and-credit-defaults-survive-nil
+  "A route that passes :tx-date nil (blank form field) gets today's
+date, not a NOT NULL violation: the defaults live inside the
+functions, not in the keyword defaults a NIL can override."
+  (with-test-db ()
+    (let* ((user (fresh-test-user))
+           (id (budget::create-budget! user "Gas" 10000 "weekly"))
+           (tx-exp (budget::add-expense! id 500 :description nil :tx-date nil))
+           (tx-cr (budget::add-credit! id 100 :description nil :tx-date nil))
+           (row-exp (budget::find-transaction tx-exp))
+           (row-cr (budget::find-transaction tx-cr)))
+      (is (equal "" (fifth row-exp)))
+      (is (= 10 (length (fourth row-exp)))
+          "a NIL tx-date must become today's ISO date")
+      (is (equal "" (fifth row-cr)))
+      (is (= 10 (length (fourth row-cr)))))))

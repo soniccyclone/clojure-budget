@@ -130,6 +130,47 @@ ningle binds it as *session*."
   (let ((session ningle:*session*))
     (and (hash-table-p session) (gethash "user-id" session))))
 
+(defun session-user-name ()
+  "The display name in the current session, or NIL. The nav says it."
+  (let ((session ningle:*session*))
+    (and (hash-table-p session) (gethash "user-name" session))))
+
+(defun path-id (params)
+  "The :id path capture as an integer, or NIL. Ningle rides captures
+in the params alist as keyword pairs — (:ID . \"42\") — so the generic
+param helper (which only ever matches string keys) never sees them."
+  (let ((raw (cdr (assoc :ID params))))
+    (when raw
+      (handler-case (parse-integer raw)
+        (error () nil)))))
+
+(defun form-id (params name)
+  "An integer form field NAME, or NIL."
+  (let ((raw (param name params)))
+    (when raw
+      (handler-case (parse-integer raw)
+        (error () nil)))))
+
+(defun cents-field (params name)
+  "The dollars form field NAME translated to integer cents, or NIL
+when the field is garbage. The translation itself is money.lisp's
+exact job; the route decides what a refusal means."
+  (handler-case (parse-dollars-to-cents (param name params))
+    (error () nil)))
+
+(defun timeframe-p (timeframe allowed)
+  "T when TIMEFRAME is one of ALLOWED, a list of strings. The schema's
+CHECK remains the source of truth; this is the route's first line of
+honesty, so a tampered dropdown gets an error code, not a constraint
+violation."
+  (and timeframe (member timeframe allowed :test #'string=)))
+
+(defun log-refusal (what c)
+  "A refused mutation goes to the server log, where causes belong;
+the browser gets a PRG redirect with an error code, not a backtrace."
+  (format *error-output* "~&budget: ~A refused: ~A~%" what c)
+  (force-output *error-output*))
+
 ;;; ---------------------------------------------------------------------
 ;;; Auth routes: register, login, logout — and a placeholder home that
 ;;; step 6 replaces with the real one. The gate in the dispatcher below
@@ -263,25 +304,397 @@ ningle binds it as *session*."
 
 (setf (ningle:route *app* "/")
       (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              ;; the dispatcher's gate catches this first; the route
+              ;; defends itself anyway
+              (redirect "/login")
+              ;; p.1: the default budget's leftover, front and center.
+              ;; ?error=payday (the POST /payday refusal path) lands
+              ;; here and the layout's banner explains it.
+              (render-home-page user-id
+                                :error-code (param "error" params)
+                                :user-name (session-user-name))))))
+
+;;; ---------------------------------------------------------------------
+;;; Step 6 routes: the prototype's pages, each interaction a plain
+;;; form POST with Post/Redirect/Get — 302 to the page that shows the
+;;; result. A refusal bounces to the page that can explain itself with
+;;; an error code; the cause goes to the server log.
+;;; ---------------------------------------------------------------------
+
+(setf (ningle:route *app* "/expense")
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (render-expense-page user-id
+                                   :error-code (param "error" params)
+                                   :user-name (session-user-name))))))
+
+(setf (ningle:route *app* "/expense" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (let* ((budget-id (form-id params "budget-id"))
+                     (amount (cents-field params "amount"))
+                     (date (param "date" params))
+                     (desc (param "description" params)))
+                (cond
+                  ;; The p.2 form pre-fills $0.00; submitting it
+                  ;; untouched records a $0 expense — faithful, if
+                  ;; odd. Garbage and negatives are refusals.
+                  ((or (null amount) (minusp amount))
+                   (redirect "/expense?error=amount"))
+                  ((null budget-id) (redirect "/expense?error=gone"))
+                  ((not (budget-belongs-to-user-p budget-id user-id))
+                   (redirect "/expense?error=not-yours"))
+                  ((and (not (blank-string-p date)) (not (iso-date-p date)))
+                   (redirect "/expense?error=date"))
+                  (t
+                   (handler-case
+                       (progn
+                         (add-expense! budget-id amount
+                                       :description (if (blank-string-p desc) nil desc)
+                                       :tx-date (if (blank-string-p date) nil date))
+                         ;; PRG: the page that shows the result is
+                         ;; history — the row is now a fact there.
+                         (redirect "/history"))
+                     (error (c)
+                       (log-refusal "expense" c)
+                       (redirect "/expense?error=budget-ended"))))))))))
+
+(setf (ningle:route *app* "/payday")
+      (lambda (params)
         (declare (ignore params))
-        (let ((session ningle:*session*))
-          (if (and (hash-table-p session) (gethash "user-name" session))
-              ;; Placeholder home: step 6 replaces this with the real
-              ;; leftover-and-chart page. It exists so the auth loop is
-              ;; walkable end to end now.
-              (with-html-output-to-string (s)
-                (str "<!DOCTYPE html>")
-                (:html
-                 (:head
-                  (:meta :charset "utf-8")
-                  (:title "budget"))
-                 (:body
-                  (:h1 "budget")
-                  (:p "logged in as " (:strong (esc (gethash "user-name" session))))
-                  (:p "placeholder home — the real one lands in step 6.")
-                  (:form :method "post" :action "/logout"
-                         (:button :type "submit" "log out")))))
-              (redirect "/login")))))
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (render-payday-page user-id :user-name (session-user-name))))))
+
+(setf (ningle:route *app* "/history")
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (render-history-page user-id
+                                   :error-code (param "error" params)
+                                   :user-name (session-user-name))))))
+
+(setf (ningle:route *app* "/history/:id/edit")
+      (lambda (params)
+        (let ((user-id (logged-in-p))
+              (tx-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null tx-id) (redirect "/history?error=gone"))
+            (t
+             (let ((row (find-user-transaction tx-id user-id)))
+               (if (null row)
+                   (redirect "/history?error=gone")
+                   (render-edit-page user-id tx-id row
+                                     :error-code (param "error" params)
+                                     :user-name (session-user-name)))))))))
+
+(setf (ningle:route *app* "/history/:id/edit" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p))
+              (tx-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null tx-id) (redirect "/history?error=gone"))
+            (t
+             (let ((row (find-user-transaction tx-id user-id)))
+               (if (null row)
+                   (redirect "/history?error=gone")
+                   (let* ((budget-id (form-id params "budget-id"))
+                          (amount (cents-field params "amount"))
+                          (date (param "date" params))
+                          (desc (param "description" params))
+                          (back (format nil "/history/~D/edit" tx-id)))
+                     (cond
+                       ;; Editing history edits the fact itself: the
+                       ;; amount is the STORED signed value, so a
+                       ;; negative here is a credit and a positive an
+                       ;; expense. Garbage is a refusal.
+                       ((null amount) (redirect (format nil "~A?error=amount" back)))
+                       ((and budget-id
+                             (not (budget-belongs-to-user-p budget-id user-id)))
+                        (redirect (format nil "~A?error=not-yours" back)))
+                       ((and (not (blank-string-p date)) (not (iso-date-p date)))
+                        (redirect (format nil "~A?error=date" back)))
+                       (t
+                        (handler-case
+                            (progn
+                              (update-transaction! tx-id
+                                                   :budget-id budget-id
+                                                   :amount-cents amount
+                                                   ;; A blank field
+                                                   ;; clears the
+                                                   ;; description; an
+                                                   ;; absent one keeps
+                                                   ;; it
+                                                   ;; (update-
+                                                   ;; transaction!'s
+                                                   ;; or-semantics).
+                                                   :description desc
+                                                   :tx-date (if (blank-string-p date) nil date))
+                              (redirect "/history"))
+                          (error (c)
+                            (log-refusal "transaction edit" c)
+                            (redirect (format nil "~A?error=refused" back))))))))))))))
+
+(setf (ningle:route *app* "/history/:id/delete" :method :post)
+      (lambda (params)
+        (declare (ignore params))
+        (let ((user-id (logged-in-p))
+              (tx-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null tx-id) (redirect "/history?error=gone"))
+            ((not (find-user-transaction tx-id user-id))
+             (redirect "/history?error=gone"))
+            (t
+             (handler-case
+                 (progn (delete-transaction! tx-id) (redirect "/history"))
+               (error (c)
+                 (log-refusal "transaction delete" c)
+                 (redirect "/history?error=refused"))))))))
+
+(setf (ningle:route *app* "/budgets")
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (render-budgets-page user-id
+                                   :error-code (param "error" params)
+                                   :user-name (session-user-name))))))
+
+(setf (ningle:route *app* "/budgets" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (let ((name (param "name" params))
+                    (amount (cents-field params "amount"))
+                    (timeframe (param "timeframe" params))
+                    (desc (param "default-description" params)))
+                (cond
+                  ((blank-string-p name) (redirect "/budgets?error=name"))
+                  ((or (null amount) (minusp amount))
+                   (redirect "/budgets?error=amount"))
+                  ((not (timeframe-p timeframe
+                                     (map 'list #'car *budget-timeframe-days*)))
+                   (redirect "/budgets?error=timeframe"))
+                  (t
+                   (handler-case
+                       (progn
+                         (create-budget! user-id name amount timeframe
+                                         :default-description (if (blank-string-p desc) nil desc))
+                         (redirect "/budgets"))
+                     (error (c)
+                       (log-refusal "budget create" c)
+                       (redirect "/budgets?error=refused"))))))))))
+
+(setf (ningle:route *app* "/budgets/:id/update" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p))
+              (budget-id (path-id params)))
+          (let ((row (when (and user-id budget-id) (find-budget budget-id))))
+            (cond
+              ((null user-id) (redirect "/login"))
+              ((null budget-id) (redirect "/budgets?error=gone"))
+              ((null row) (redirect "/budgets?error=gone"))
+              ((not (budget-belongs-to-user-p budget-id user-id))
+               (redirect "/budgets?error=not-yours"))
+              (t
+               (let ((name (param "name" params))
+                     (amount (cents-field params "amount"))
+                     (desc (param "default-description" params)))
+                 (cond
+                   ((blank-string-p name) (redirect "/budgets?error=name"))
+                   ((or (null amount) (minusp amount))
+                    (redirect "/budgets?error=amount"))
+                   (t
+                    (handler-case
+                        (progn
+                          ;; The timeframe is rescale's job, not
+                          ;; save's: the row keeps its current one.
+                          (update-budget! budget-id name amount (fourth row)
+                                          :default-description desc)
+                          (redirect "/budgets"))
+                      (error (c)
+                        (log-refusal "budget update" c)
+                        (redirect "/budgets?error=refused"))))))))))))
+
+(setf (ningle:route *app* "/budgets/:id/rescale" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p))
+              (budget-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null budget-id) (redirect "/budgets?error=gone"))
+            ((null (find-budget budget-id)) (redirect "/budgets?error=gone"))
+            ((not (budget-belongs-to-user-p budget-id user-id))
+             (redirect "/budgets?error=not-yours"))
+            (t
+             (let ((timeframe (param "timeframe" params)))
+               (if (not (timeframe-p timeframe
+                                     (map 'list #'car *budget-timeframe-days*)))
+                   (redirect "/budgets?error=timeframe")
+                   (handler-case
+                       (progn
+                         ;; The hidden feature, at the route: the
+                         ;; amount rescales so the spending rate
+                         ;; survives the timeframe change.
+                         (rescale-budget! budget-id timeframe)
+                         (redirect "/budgets"))
+                     (error (c)
+                       (log-refusal "budget rescale" c)
+                       (redirect "/budgets?error=refused"))))))))))
+
+(setf (ningle:route *app* "/budgets/:id/default" :method :post)
+      (lambda (params)
+        (declare (ignore params))
+        (let ((user-id (logged-in-p))
+              (budget-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null budget-id) (redirect "/budgets?error=gone"))
+            ((not (budget-belongs-to-user-p budget-id user-id))
+             (redirect "/budgets?error=not-yours"))
+            (t
+             (handler-case
+                 (progn (set-default-budget! user-id budget-id)
+                        (redirect "/budgets"))
+               (error (c)
+                 (log-refusal "set default budget" c)
+                 (redirect "/budgets?error=refused"))))))))
+
+(setf (ningle:route *app* "/budgets/:id/surplus" :method :post)
+      (lambda (params)
+        (declare (ignore params))
+        (let ((user-id (logged-in-p))
+              (budget-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null budget-id) (redirect "/budgets?error=gone"))
+            ((not (budget-belongs-to-user-p budget-id user-id))
+             (redirect "/budgets?error=not-yours"))
+            (t
+             (handler-case
+                 (progn (set-surplus-budget! user-id budget-id)
+                        (redirect "/budgets"))
+               (error (c)
+                 (log-refusal "set surplus budget" c)
+                 (redirect "/budgets?error=refused"))))))))
+
+(setf (ningle:route *app* "/budgets/:id/delete" :method :post)
+      (lambda (params)
+        (declare (ignore params))
+        (let ((user-id (logged-in-p))
+              (budget-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null budget-id) (redirect "/budgets?error=gone"))
+            ((not (budget-belongs-to-user-p budget-id user-id))
+             (redirect "/budgets?error=not-yours"))
+            (t
+             (handler-case
+                 ;; p.7: ending a budget is soft — the row and its
+                 ;; history stay put, deleted_at gets today.
+                 (progn (soft-delete-budget! budget-id)
+                        (redirect "/budgets"))
+               (error (c)
+                 (log-refusal "end budget" c)
+                 (redirect "/budgets?error=refused"))))))))
+
+(setf (ningle:route *app* "/income" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (let ((name (param "name" params))
+                    (amount (cents-field params "amount"))
+                    (timeframe (param "timeframe" params)))
+                (cond
+                  ((blank-string-p name) (redirect "/budgets?error=name"))
+                  ((or (null amount) (minusp amount))
+                   (redirect "/budgets?error=amount"))
+                  ;; The paycheck math knows three frequencies; the
+                  ;; schema's CHECK has no yearly on purpose.
+                  ((not (timeframe-p timeframe +income-timeframes+))
+                   (redirect "/budgets?error=timeframe"))
+                  (t
+                   (handler-case
+                       (progn
+                         (create-income-source! user-id name amount timeframe)
+                         (redirect "/budgets"))
+                     (error (c)
+                       (log-refusal "income create" c)
+                       (redirect "/budgets?error=refused"))))))))))
+
+(setf (ningle:route *app* "/income/:id/update" :method :post)
+      (lambda (params)
+        (let ((user-id (logged-in-p))
+              (income-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null income-id) (redirect "/budgets?error=gone"))
+            ((null (find-income-source income-id))
+             (redirect "/budgets?error=gone"))
+            ((not (income-source-belongs-to-user-p income-id user-id))
+             (redirect "/budgets?error=not-yours"))
+            (t
+             (let ((name (param "name" params))
+                   (amount (cents-field params "amount"))
+                   (timeframe (param "timeframe" params)))
+               (cond
+                 ((blank-string-p name) (redirect "/budgets?error=name"))
+                 ((or (null amount) (minusp amount))
+                  (redirect "/budgets?error=amount"))
+                 ((not (timeframe-p timeframe +income-timeframes+))
+                  (redirect "/budgets?error=timeframe"))
+                 (t
+                  (handler-case
+                      (progn
+                        (update-income-source! income-id name amount timeframe)
+                        (redirect "/budgets"))
+                    (error (c)
+                      (log-refusal "income update" c)
+                      (redirect "/budgets?error=refused")))))))))))
+
+(setf (ningle:route *app* "/income/:id/delete" :method :post)
+      (lambda (params)
+        (declare (ignore params))
+        (let ((user-id (logged-in-p))
+              (income-id (path-id params)))
+          (cond
+            ((null user-id) (redirect "/login"))
+            ((null income-id) (redirect "/budgets?error=gone"))
+            ((not (income-source-belongs-to-user-p income-id user-id))
+             (redirect "/budgets?error=not-yours"))
+            (t
+             (handler-case
+                 (progn (delete-income-source! income-id)
+                        (redirect "/budgets"))
+               (sqlite:sqlite-error ()
+                 ;; The FK with no ON DELETE action IS the feature: a
+                 ;; source that has paid anything stays, and the
+                 ;; paydays keep pointing at history.
+                 (redirect "/budgets?error=has-history"))
+               (error (c)
+                 (log-refusal "income delete" c)
+                 (redirect "/budgets?error=refused"))))))))
+
+(setf (ningle:route *app* "/funds")
+      (lambda (params)
+        (declare (ignore params))
+        (let ((user-id (logged-in-p)))
+          (if (null user-id)
+              (redirect "/login")
+              (render-funds-page user-id :user-name (session-user-name))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; The bridge.
@@ -364,30 +777,74 @@ only — no prefix games.")
 (defun path-is-public-p (path)
   (member path *public-paths* :test #'string=))
 
+;;; ---------------------------------------------------------------------
+;;; Static files: the one asset directory. /static/ bypasses the gate
+;;; (CSS is not a secret) and hunchentoot's folder dispatcher writes
+;;; to the socket directly — process-request then skips its own output
+;;; because *headers-sent* is already t. A 403/404 inside the
+;;; dispatcher throws 'handler-done, which process-request catches: an
+;;; honest status, no JavaScript, no fallback. There are no .js files
+;;; in this repo, and none ever will (Decision 8).
+;;; ---------------------------------------------------------------------
+
+(defparameter *static-dispatcher* nil)
+
+(defun static-dir ()
+  "The directory /static/ serves from: src/static/ under the system
+source root. run.lisp registers the repo root with asdf before
+quickloading, so asdf can answer; the working-directory fallback
+covers being booted some other way."
+  (let ((root (ignore-errors
+               (asdf:system-source-directory (asdf:find-system :budget)))))
+    (if root
+        (make-pathname :name nil :type nil :version nil
+                       :directory (append (pathname-directory root)
+                                          '("src" "static")))
+        (parse-namestring "src/static/"))))
+
+(defun static-file-dispatcher ()
+  "The /static/ dispatcher, built on first use — by then the asdf
+system is definitely loaded and static-dir can answer."
+  (or *static-dispatcher*
+      (setf *static-dispatcher*
+            (hunchentoot:create-folder-dispatcher-and-handler
+             "/static/" (static-dir)))))
+
+(defun static-path-p (path)
+  (and (>= (length path) 8)
+       (string= "/static/" path :end1 8 :end2 8)))
+
 (defmethod hunchentoot:acceptor-dispatch-request ((acceptor budget-acceptor) request)
-  ;; Step 6 will serve /static/style.css here via handle-static-file.
-  ;; For now every request goes through the gate, then to ningle.
   (let* ((sid (hunchentoot:cookie-in *session-cookie-name* request))
          (session (session-lookup sid))
          (path (hunchentoot:script-name request)))
-    (if (and (null session) (not (path-is-public-p path)))
-        ;; The gate: no session, private path. A 302 to the page that
-        ;; explains what happened — no dead ends, no JavaScript.
-        (progn
-          (setf (hunchentoot:return-code*) 302
-                (hunchentoot:header-out :location) "/login")
-          "")
-        (let ((*current-sid* sid)
-              (*outgoing-cookies* '()))
-          (handler-case
-              (let ((result (lack.component:call *app* (make-lack-env request session))))
-                (apply-outgoing-cookies)
-                (write-lack-response result))
-            (error (c)
-              (format *error-output* "~&budget: ~A on ~A~%" c (hunchentoot:script-name request))
-              (force-output *error-output*)
-              (setf (hunchentoot:return-code*) 500)
-              "internal error — see the server log"))))))
+    (cond
+      ;; /static/ first, before the gate: the dispatcher owns the
+      ;; socket from here — it writes the file itself, or throws
+      ;; 'handler-done for a 403/404, which process-request catches.
+      ((static-path-p path)
+       (let ((handler (funcall (static-file-dispatcher) request)))
+         (when handler
+           (funcall handler))
+         ""))
+      ;; The gate: no session, private path. A 302 to the page that
+      ;; explains what happened — no dead ends, no JavaScript.
+      ((and (null session) (not (path-is-public-p path)))
+       (setf (hunchentoot:return-code*) 302
+             (hunchentoot:header-out :location) "/login")
+       "")
+      (t
+       (let ((*current-sid* sid)
+             (*outgoing-cookies* '()))
+         (handler-case
+             (let ((result (lack.component:call *app* (make-lack-env request session))))
+               (apply-outgoing-cookies)
+               (write-lack-response result))
+           (error (c)
+             (format *error-output* "~&budget: ~A on ~A~%" c (hunchentoot:script-name request))
+             (force-output *error-output*)
+             (setf (hunchentoot:return-code*) 500)
+             "internal error — see the server log")))))))
 
 ;;; ---------------------------------------------------------------------
 ;;; Server lifecycle.

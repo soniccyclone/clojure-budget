@@ -24,13 +24,14 @@ This is the query that replaced budget_value and its three triggers."
 
 (defun all-leftovers (user-id &key include-deleted-p)
   "The funds page (p.7): one plist per budget with the pieces a
-template needs — :id :name :amount-cents :timeframe :leftover-cents.
-Budgets without transactions zero-fill (LEFT JOIN), and deleted
-budgets are excluded unless asked: a deleted budget's leftover is
-frozen at whatever the ledger says, and p.7 retains it."
+template needs — :id :name :amount-cents :timeframe :leftover-cents
+:deleted-at. Budgets without transactions zero-fill (LEFT JOIN), and
+deleted budgets are excluded unless asked: a deleted budget's
+leftover is frozen at whatever the ledger says, and p.7 retains it —
+:deleted-at lets the funds page say WHEN it ended."
   (with-db (d)
     (let ((sql (format nil
-                 "SELECT b.id, b.name, b.amount_cents, b.timeframe, COALESCE(SUM(t.amount_cents), 0)
+                 "SELECT b.id, b.name, b.amount_cents, b.timeframe, COALESCE(SUM(t.amount_cents), 0), b.deleted_at
                     FROM budgets b
                     LEFT JOIN transactions t ON t.budget_id = b.id
                    WHERE b.user_id = ? ~A
@@ -43,5 +44,6 @@ frozen at whatever the ledger says, and p.7 retains it."
                    :name (second row)
                    :amount-cents (third row)
                    :timeframe (fourth row)
-                   :leftover-cents (fifth row)))
+                   :leftover-cents (fifth row)
+                   :deleted-at (sixth row)))
            (sqlite:execute-to-list d sql user-id)))))
