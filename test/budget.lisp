@@ -13,7 +13,8 @@
 (defun test-env (path &key (method :get)
                            (query-parameters nil)
                            (body-parameters nil)
-                           (cookies nil))
+                           (cookies nil)
+                           (session nil))
   "A minimal lack env for calling the ningle app directly, without a
 socket. This is the shape ningle, myway, and lack.request actually
 read — the same keys src/web.lisp's bridge fills from hunchentoot."
@@ -31,7 +32,7 @@ read — the same keys src/web.lisp's bridge fills from hunchentoot."
         :query-parameters query-parameters
         :body-parameters body-parameters
         :cookies cookies
-        :lack.session nil))
+        :lack.session session))
 
 (test healthz-answers-ok
   "The plan's step-1 done criterion, minus the socket: the app answers
@@ -135,3 +136,172 @@ destroy must actually remove."
     (is (hash-table-p (budget::session-lookup sid)))
     (budget::session-destroy sid)
     (is (null (budget::session-lookup sid)))))
+
+;;; ---------------------------------------------------------------------
+;;; Auth: hashing, user rows, and the register/login/logout routes.
+;;; ---------------------------------------------------------------------
+
+(defparameter *scratch-db-path* "/tmp/budget-auth-test.db")
+
+(defun delete-db-files (base)
+  "Remove BASE and its WAL sidecars."
+  (dolist (suffix '("" "-wal" "-shm"))
+    (ignore-errors
+      (delete-file (parse-namestring (concatenate 'string base suffix))))))
+
+(defmacro with-test-db (() &body body)
+  "Run BODY against a scratch database: schema applied, PBKDF2
+iterations dropped so the suite stays quick, globals restored after."
+  `(let ((budget::*db* (budget::open-db *scratch-db-path*))
+         (budget::*pbkdf2-iterations* 1000))
+     (unwind-protect
+          (progn
+            (budget::apply-schema budget::*db*)
+            ,@body)
+       (sqlite:disconnect budget::*db*)
+       (setf budget::*db* nil)
+       (delete-db-files *scratch-db-path*))))
+
+(test password-hash-roundtrips
+  (let ((budget::*pbkdf2-iterations* 1000))
+    (let ((combined (budget::hash-password "hunter2")))
+      (is-true (budget::verify-password "hunter2" combined))
+      (is-false (budget::verify-password "wrong" combined))
+      ;; fresh salt every call: two hashes of one password differ...
+      (is (string/= combined (budget::hash-password "hunter2")))
+      ;; ...and the combined string names its own algorithm and count
+      (is (search "SHA256" combined))
+      (is (search "1000" combined)))))
+
+(test user-rows-roundtrip
+  (with-test-db ()
+    (is (= 0 (budget::user-count)))
+    (let ((id (budget::create-user! "nathan" "hunter2")))
+      (is (integerp id))
+      (is (= 1 (budget::user-count)))
+      (let ((user (budget::find-user-by-name "nathan")))
+        (is (equal id (first user)))
+        (is (equal "nathan" (second user)))
+        (is (stringp (third user))))
+      (is (null (budget::find-user-by-name "nobody")))
+      (is (budget::authenticate "nathan" "hunter2"))
+      (is (null (budget::authenticate "nathan" "wrong")))
+      (is (null (budget::authenticate "nobody" "hunter2"))))))
+
+(test register-route-opens-while-no-users-exist
+  (with-test-db ()
+    (let ((result (lack.component:call *app* (test-env "/register"))))
+      (is (= 200 (first result)))
+      (is (search "/register" (budget::render-lack-body (third result)))))))
+
+(test register-route-closes-once-a-user-exists
+  (with-test-db ()
+    (budget::create-user! "nathan" "hunter2")
+    (let ((result (lack.component:call *app* (test-env "/register"))))
+      (is (= 302 (first result)))
+      (is (equal "/login" (getf (second result) :location))))))
+
+(test register-route-rejects-blank-fields-via-prg
+  (with-test-db ()
+    (let ((result (lack.component:call *app*
+                     (test-env "/register" :method :post
+                                :body-parameters '(("name" . "  ") ("password" . ""))))))
+      (is (= 302 (first result)))
+      (is (equal "/register?error=1" (getf (second result) :location))))))
+
+(test register-route-creates-user-and-session
+  (with-test-db ()
+    (let ((budget::*outgoing-cookies* '()))
+      (let ((result (lack.component:call *app*
+                       (test-env "/register" :method :post
+                                  :body-parameters '(("name" . "nathan")
+                                                     ("password" . "hunter2"))))))
+        (is (= 302 (first result)))
+        (is (equal "/" (getf (second result) :location)))
+        ;; a session cookie was queued for the bridge to set...
+        (is (= 1 (length budget::*outgoing-cookies*)))
+        ;; ...and the user really exists, with a working hash
+        (is (= 1 (budget::user-count)))
+        (is (budget::authenticate "nathan" "hunter2"))))))
+
+(test login-route-rejects-wrong-password
+  (with-test-db ()
+    (budget::create-user! "nathan" "hunter2")
+    (let ((result (lack.component:call *app*
+                     (test-env "/login" :method :post
+                                :body-parameters '(("name" . "nathan")
+                                                   ("password" . "wrong"))))))
+      (is (= 302 (first result)))
+      (is (equal "/login?error=1" (getf (second result) :location))))))
+
+(test login-route-opens-a-session
+  (with-test-db ()
+    (budget::create-user! "nathan" "hunter2")
+    (let ((budget::*outgoing-cookies* '()))
+      (let ((result (lack.component:call *app*
+                       (test-env "/login" :method :post
+                                  :body-parameters '(("name" . "nathan")
+                                                     ("password" . "hunter2"))))))
+        (is (= 302 (first result)))
+        (is (equal "/" (getf (second result) :location)))
+        (is (= 1 (length budget::*outgoing-cookies*)))))))
+
+(test login-page-defers-to-existing-session
+  (let ((session (make-hash-table :test 'equal)))
+    (setf (gethash "user-id" session) 1)
+    (let ((result (lack.component:call *app* (test-env "/login" :session session))))
+      (is (= 302 (first result)))
+      (is (equal "/" (getf (second result) :location))))))
+
+(test logout-route-destroys-the-session
+  (with-test-db ()
+    (multiple-value-bind (sid session) (budget::session-create)
+      (setf (gethash "user-id" session) 1)
+      (let ((budget::*current-sid* sid)
+            (budget::*outgoing-cookies* '()))
+        (let ((result (lack.component:call *app*
+                         (test-env "/logout" :method :post))))
+          (is (= 302 (first result)))
+          (is (equal "/login" (getf (second result) :location)))
+          ;; the session is gone from the store...
+          (is (null (budget::session-lookup sid)))
+          ;; ...and a clearing cookie was queued
+          (is (= 1 (length budget::*outgoing-cookies*)))
+          (is-true (getf (first budget::*outgoing-cookies*) :clear)))))))
+
+(test home-route-defers-to-login-without-a-session
+  "The gate in the dispatcher is the real enforcement (verified by
+curl in the manual pass); this pins the route's own defense in depth."
+  (let ((result (lack.component:call *app* (test-env "/"))))
+    (is (= 302 (first result)))
+    (is (equal "/login" (getf (second result) :location)))))
+
+(test home-route-greets-the-session-user
+  (let ((session (make-hash-table :test 'equal)))
+    (setf (gethash "user-id" session) 1)
+    (setf (gethash "user-name" session) "nathan")
+    (let ((result (lack.component:call *app* (test-env "/" :session session))))
+      (is (= 200 (first result)))
+      (is (search "nathan" (budget::render-lack-body (third result)))))))
+
+(test login-page-renders-the-error-branch
+  "The PRG error path must actually render: a 500 here once shipped
+because conditional HTML inside cl-who needs an htm wrapper. Pinned
+so it never ships again."
+  (with-test-db ()
+    (let ((result (lack.component:call *app*
+                     (test-env "/login" :query-parameters '(("error" . "1"))))))
+      (is (= 200 (first result)))
+      (let ((html (budget::render-lack-body (third result))))
+        (is (search "wrong name or password" html))
+        (is (search "<form" html))
+        ;; no users yet, so the page must offer registration
+        (is (search "/register" html))))))
+
+(test register-page-renders-the-error-branch
+  (with-test-db ()
+    (let ((result (lack.component:call *app*
+                     (test-env "/register" :query-parameters '(("error" . "1"))))))
+      (is (= 200 (first result)))
+      (is (search "name and password are both required"
+                  (budget::render-lack-body (third result)))))))

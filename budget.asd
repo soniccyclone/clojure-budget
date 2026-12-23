@@ -5,6 +5,7 @@
   :depends-on ("alexandria"
                "bordeaux-threads"
                "cl-who"
+               "flexi-streams"
                "hunchentoot"
                "ironclad"
                "lack"
@@ -15,6 +16,7 @@
   :serial t
   :components ((:file "src/package")
                (:file "src/db")
+               (:file "src/auth")
                (:file "src/web")))
 
 (defsystem "budget/test"

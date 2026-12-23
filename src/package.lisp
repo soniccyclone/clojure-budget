@@ -1,5 +1,5 @@
 (defpackage :budget
-  (:use :cl)
+  (:use :cl :cl-who)
   (:export
    #:*app*
    #:init-db
