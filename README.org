@@ -1,9 +1,119 @@
 #+TITLE: clojure-budget
 
-#+begin_quote
-NOTICE: This repository has been moved to [[https://git.sr.ht/~nathanb/clojure-budget][sr.ht]].
-#+end_quote
+A single-user budget app: one SBCL process, one SQLite file,
+server-rendered HTML, zero JavaScript, money as integer cents. It
+replaces a prototype that was a nine-page Pencil PDF, a Postgres
+schema held together with AFTER triggers, and two docker-compose
+files. Every page the prototype specified is here, and the whole
+database is a file you can carry.
 
-The Common Lisp (SBCL) rewrite is planned — see ~AGENTS.md~ and the plan at
-~plans/2026-12-23-sbcl-budget-rewrite.org~. Render the site (README + all
-plans) with =make open=.
+* Run it
+
+#+begin_src shell
+sbcl --load run.lisp
+#+end_src
+
+The app listens on =http://127.0.0.1:4242=. Confirm it is up:
+
+#+begin_src shell
+curl localhost:4242/healthz
+#+end_src
+
+The database is one file, ~budget.db~, created next to the app on
+first boot. Point =BUDGET_DB= somewhere else to keep it elsewhere, and
+=BUDGET_ADDRESS= to bind an interface other than the 127.0.0.1
+default — one human, one machine, so it does not need to listen on
+every interface.
+
+Use =--load=, never =--script=: =--script= skips =~/.sbclrc=, and then
+there is no Quicklisp and no ningle.
+
+* Test it
+
+#+begin_src shell
+sbcl --load run-tests.lisp
+#+end_src
+
+The whole suite is fiveam under the ~:budget~ name. No money function
+ships untested.
+
+* Project standards
+
+The rules every change in this repo is held to. ~AGENTS.md~ is the
+source of truth; this section mirrors it for humans, so a person and
+an agent read the same rules. When the two disagree, ~AGENTS.md~ wins
+and this file gets fixed. There is no third copy.
+
+- *Zero-JS baseline; server-side SVG charts.* The app ships no
+  JavaScript: every interaction is a plain HTML form (Post/Redirect/Get,
+  =302= to the page that shows the result) or a link, and charts are
+  drawn server-side as inline =<svg>=. The JS-on and JS-off experiences
+  are byte-identical — there is no fallback to maintain and no
+  =<noscript>= table to rot. htmx is a possible /future/ enhancement
+  (tracked in GitHub issues); if it is ever added, every =hx-* =
+  attribute ships with its native twin (=action= + =method=, =href=)
+  and routes branch on the =HX-Request= header, so JS-off stays usable.
+- *One source of truth per rule.* These standards live in ~AGENTS.md~
+  and the README mirrors them for humans. Never grow a third copy.
+
+* Settled decisions
+
+The rewrite plan, ~plans/2026-12-23-sbcl-budget-rewrite.org~, is the
+canonical record of how this was built. Its settled decisions, now
+implemented:
+
+- *Money is integer cents.* Exact arithmetic — no locale, no floats,
+  no rounding surprises. When a paycheck does not divide evenly, the
+  residue goes to the surplus budget by construction, not by apology.
+- *The transactions table is the ledger, and the ledger is the
+  truth.* Leftover is computed on read with =SUM(amount_cents) GROUP BY
+  budget_id=. No cache table, no triggers, no dirty flag: a personal
+  ledger of a few thousand rows aggregates in under a millisecond.
+- *SQLite, one file.* Single user, single machine, local disk — the
+  topology SQLite was built for. =PRAGMA foreign_keys=ON= and WAL
+  mode; no daemon, no compose, no service to babysit.
+- *Server-rendered HTML.* Ningle and CL-WHO. Every interaction is a
+  plain form POST (Post/Redirect/Get) or a link; there is no
+  client-side routing because there is no client-side anything.
+- *A payday is a row.* One ~paydays~ row per paycheck plus N credit
+  transactions flagged =automated= with a foreign key back to the
+  payday, so an unexpected number is always one query from an
+  explanation. Unauditable money is not money.
+
+* Backups
+
+The whole database is one file, so a backup is one command — but do
+not bare-copy a live WAL-mode database, that can miss recent commits.
+A nightly cron line is cheap, correct, and keeps the one-file promise
+honest:
+
+#+begin_src shell
+sqlite3 budget.db ".backup '$HOME/backups/budget-$(date +%F).db'"
+#+end_src
+
+* Known limits
+
+- *Single user, in-memory sessions.* Sessions live in the process, so
+  restarting the app logs you out. That is fine for one human on one
+  plugged-in laptop; it is not fine for a fleet.
+- *Static charts.* The SVG charts are server-rendered and static — no
+  hover tooltips, no zoom. That is the trade for zero JavaScript;
+  interactivity, if ever wanted, rides along with the htmx future
+  enhancement.
+
+* The old artifacts
+
+The repo still carries the Clojure-era material as historical
+reference. None of it runs, and nothing here depends on it:
+
+- ~prototyping/budget app.pdf~ — the nine-page Pencil export that *is*
+  the requirements doc.
+- ~postgresql_schema/~ — the first-draft schema: money columns, AFTER
+  triggers, and hope.
+- ~utility/~ — both compose files are museum pieces:
+  ~utility/docker-compose.yml~ (Postgres + pgAdmin) and
+  ~utility/hasura/docker-compose.yml~ (the Hasura stack). The database
+  is a file now; there is no service to run.
+
+This README and every plan render into a static site with =make site=
+and =make open=.

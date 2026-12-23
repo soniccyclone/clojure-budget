@@ -6,7 +6,7 @@ site/org/plans/
 # Plans are rendered to HTML beside the org file for local reading; the site builds its own copy.
 plans/*.html
 
-# Common Lisp / SQLite runtime artifacts (the app itself is future work — see plans/).
+# Common Lisp / SQLite runtime artifacts — build output and the app's one-file database.
 *.fasl
 *.core
 budget.db
