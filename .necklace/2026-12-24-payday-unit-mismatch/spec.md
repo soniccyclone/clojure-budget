@@ -35,8 +35,6 @@ confirmed the budgets page shows no demand math at all.
 
 - The budget owner — the single user of this single-machine app: the
   one who presses Pay Day and reads the budgets page.
-- The next maintainer — whoever reads this code when the units question
-  comes up again.
 
 ## Actor-outcome pairs
 
@@ -45,7 +43,6 @@ confirmed the budgets page shows no demand math at all.
 | Budget owner | A Pay Day press allocates in paycheck units: every envelope whose converted target fits the paycheck is funded, the residue lands in Surplus, and nothing starves while demand fits income. |
 | Budget owner | The budgets page shows, per income source, what the envelopes ask for in that paycheck's units next to the paycheck amount — and flags over-subscription when demand exceeds it. |
 | Budget owner | The two wrong-unit presses of 2026-12-23 remain in the ledger exactly as written: the fix changes the next press, not history. |
-| Next maintainer | The conversion is discoverable at exactly one place in the payday path, with a comment naming the intent — not smeared across the allocator. |
 
 ## Constraints
 
@@ -68,6 +65,10 @@ confirmed the budgets page shows no demand math at all.
   Penny-exact allocation was rejected (plan decision 3).
 - The same-date double press stays unguarded: deliberate, correct
   (plan decision 5).
+- The conversion is discoverable at exactly one place in the payday
+  path — where the fill list is built — with a comment naming the
+  intent; the allocator gains no unit knowledge and keeps its pure
+  contract (plan decision 2).
 - Percent allocation is out of scope; it changes the fill rule's
   semantics and a bug fix does not smuggle in a redesign (plan
   decision 1).

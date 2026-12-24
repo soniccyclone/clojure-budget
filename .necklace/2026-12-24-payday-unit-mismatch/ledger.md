@@ -121,4 +121,45 @@ round changed nothing.
   deleted after each run. `budget.db` was never opened by any script
   in this directory, before or after.
 
+## CUJ stage
+
+### Slicing judgment
+
+The spec's third actor-outcome pair ("the two wrong-unit presses stay
+in the ledger") became CUJ-03 with a real test: seed the era's rows by
+hand, press again under the fix, assert the old rows survive
+byte-identical while the new ones convert. That is decision 4 at suite
+level — the operational face of the plan's dump-before/after-diff.
+
+The spec's fourth pair — "next maintainer can discover the conversion
+at one place" — moved to Constraints, not a CUJ. A code-reading
+property has no app-observable test, and the CUJ template demands a
+real input and assertion per row; a CUJ with a ceremonial test would
+be worse than the constraint it paraphrases. The constraint cites plan
+decision 2 and stays binding.
+
+### Facts resolved for the test tables
+
+- `format-dollars` renders `$3296.96` — no thousands separator, the
+  plan's prose commas are prose. The page tests pin what the app's
+  own formatter emits: "$3296.96", "$4279.60", "$800.00".
+- Route tests ride `call-route` + `search` on the rendered body
+  (test/routes.lisp convention); domain tests ride `with-test-db` +
+  `leftover-cents` (test/domain.lisp convention). Test names follow
+  the existing kebab-case fiveam style.
+- The over-subscription flag's exact markup is an implementation
+  choice; the test pins the observable: the overage on the page.
+- The over-subscription pin: two monthly envelopes of 300000¢ convert
+  to 140000¢ each, demand 280000¢ against a 200000¢ paycheck,
+  overage 80000¢.
+
+### Carried outside the suite
+
+The plan's operational verification — `budget.db` dump-before/after
+diffed, and the owner's own Pay Day press as the final verification —
+is recorded at the foot of `cuj.md`. It is not a suite test and does
+not become a bead; the probes' scratch-database discipline is the
+in-suite guard.
+
+
 
