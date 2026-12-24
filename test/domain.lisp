@@ -451,10 +451,12 @@ pointer set. Answers (values user source fun gas surplus)."
     (values user source fun gas surplus)))
 
 (test process-payday-fills-the-envelopes
-  "The whole flow in one test: the paycheck lands in the envelopes in
-creation order, the residue lands in surplus, and every credit is an
-auditable row — automated, keyed to the payday, described with the
-income source's name, dated the payday's date (Decision 6)."
+  "The whole flow in one test, under the unit conversion: the weekly
+envelopes' targets convert into the biweekly paycheck's units (Fun
+50000 -> 100000, Gas 10000 -> 20000), the paycheck lands in the
+envelopes in creation order, the residue lands in surplus, and every
+credit is an auditable row — automated, keyed to the payday, described
+with the income source's name, dated the payday's date (Decision 6)."
   (with-test-db ()
     (multiple-value-bind (user source fun gas surplus)
         (setup-payday-scenario)
@@ -462,10 +464,10 @@ income source's name, dated the payday's date (Decision 6)."
                                                :payday-date "2026-07-10"
                                                :note "summer")))
         (is (integerp payday-id))
-        ;; envelopes: targets filled, residue to surplus
-        (is (= 50000 (budget::leftover-cents fun)))
-        (is (= 10000 (budget::leftover-cents gas)))
-        (is (= 140000 (budget::leftover-cents surplus)))
+        ;; envelopes: converted targets filled, residue to surplus
+        (is (= 100000 (budget::leftover-cents fun)))
+        (is (= 20000 (budget::leftover-cents gas)))
+        (is (= 80000 (budget::leftover-cents surplus)))
         (budget::with-db (d)
           ;; the payday row: date, note, source
           (let ((row (first (sqlite:execute-to-list
@@ -480,7 +482,7 @@ income source's name, dated the payday's date (Decision 6)."
                           FROM transactions WHERE payday_id = ? ORDER BY id"
                        payday-id)))
             (is (= 3 (length rows)))
-            (is (equal '(50000 10000 140000) (mapcar #'first rows)))
+            (is (equal '(100000 20000 80000) (mapcar #'first rows)))
             (is (every (lambda (row) (equal "Job" (second row))) rows))
             (is (every (lambda (row) (= 1 (third row))) rows))
             (is (every (lambda (row) (equal "2026-07-10" (fourth row))) rows))))))))
@@ -496,29 +498,214 @@ income source's name, dated the payday's date (Decision 6)."
             (is (equal (budget::today-iso) (first row)))))))))
 
 (test process-payday-over-subscribed-pays-nothing-extra
-  "Budgets totaling more than the paycheck: early budgets fill, the
-rest get nothing, and there is no residue — surplus stays untouched."
+  "Budgets whose converted targets total more than the paycheck: the
+early budgets fill, the second takes the partial, the tail gets
+nothing, and there is no residue — surplus stays untouched. Weekly
+targets 70000 / 50000 / 10000 convert to 140000 / 100000 / 20000
+against the same 200000-cent biweekly paycheck: 140000 fills whole,
+the second is capped at the 60000 left, the third starves."
   (with-test-db ()
     (let ((user (fresh-test-user)))
       (let ((source (budget::create-income-source! user "Job" 200000 "biweekly"))
-            (fun (budget::create-budget! user "Fun Money" 150000 "weekly"))
-            (gas (budget::create-budget! user "Gas" 100000 "weekly"))
+            (fun (budget::create-budget! user "Fun Money" 70000 "weekly"))
+            (gas (budget::create-budget! user "Gas" 50000 "weekly"))
+            (groceries (budget::create-budget! user "Groceries" 10000 "weekly"))
             (surplus (budget::create-budget! user "Surplus" 0 "weekly")))
         (budget::set-surplus-budget! user surplus)
         (budget::process-payday user source)
-        (is (= 150000 (budget::leftover-cents fun)))
-        (is (= 50000 (budget::leftover-cents gas)))
+        (is (= 140000 (budget::leftover-cents fun)))
+        (is (= 60000 (budget::leftover-cents gas)))
+        (is (= 0 (budget::leftover-cents groceries)))
         (is (= 0 (budget::leftover-cents surplus)))))))
 
 (test process-payday-twice-accumulates
   "Decision 7 again, at the payday level: two paydays are two sets
 of credits, and leftover is the running total. No envelopes refill,
-no resets — the ledger is the truth."
+no resets — the ledger is the truth. Under the conversion each press
+credits Fun its 100000-cent biweekly share; two presses, 200000."
   (with-test-db ()
     (multiple-value-bind (user source fun) (setup-payday-scenario)
       (budget::process-payday user source)
       (budget::process-payday user source)
-      (is (= 100000 (budget::leftover-cents fun))))))
+      (is (= 200000 (budget::leftover-cents fun))))))
+
+;;; ---------------------------------------------------------------------
+;;; The unit conversion itself: the plan's pinned numbers are the
+;;; contract, and every cent below was verified against the live
+;;; rescale-amount by probe 2 of this change
+;;; (.necklace/2026-12-24-payday-unit-mismatch/repl/). The postmortem's
+;;; own scenario is the headstone and its proof
+;;; (plans/2026-12-24-payday-math-postmortem.org).
+;;; ---------------------------------------------------------------------
+
+(test process-payday-converts-the-postmortem-scenario
+  "The headstone and the proof: the database's own numbers, every
+allocation hand-pinned, half-up. 706492 cents of monthly targets
+against a 427960-cent biweekly paycheck is 329696 cents of converted
+demand — everything fits, and Surplus catches the 98264-cent residue.
+The raw numbers starved ten envelopes and punched Mortgage through its
+own target; these are the cents that should have landed."
+  (with-test-db ()
+    (let ((user (fresh-test-user "postmortem")))
+      (let ((source (budget::create-income-source! user "work" 427960 "biweekly"))
+            (tithe (budget::create-budget! user "Tithe" 129260 "monthly"))
+            (pm (budget::create-budget! user "Preston and Martina" 126000 "monthly"))
+            (lsys (budget::create-budget! user "LightSys" 20192 "monthly"))
+            (mort (budget::create-budget! user "Mortgage" 271777 "monthly"))
+            (tail (budget::create-budget! user "Stafford-Youtube" 159263 "monthly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "monthly")))
+        (budget::set-surplus-budget! user surplus)
+        (budget::process-payday user source :payday-date "2026-12-24")
+        (is (= 60321 (budget::leftover-cents tithe)))
+        (is (= 58800 (budget::leftover-cents pm)))
+        (is (= 9423 (budget::leftover-cents lsys)))
+        (is (= 126829 (budget::leftover-cents mort)))
+        (is (= 74323 (budget::leftover-cents tail)))
+        (is (= 98264 (budget::leftover-cents surplus)))))))
+
+(test process-payday-pins-the-rounding-drift
+  "Three monthly envelopes of 100000 cents each convert to 46667
+cents apiece — a sum of 140001 where the exact sum rounds to 140000.
+A real cent of drift, accepted by decision 3 and pinned here: the
+residue against a 200000-cent biweekly paycheck is 59999, and Surplus
+absorbs it."
+  (with-test-db ()
+    (let ((user (fresh-test-user "drift")))
+      (let ((source (budget::create-income-source! user "Job" 200000 "biweekly"))
+            (a (budget::create-budget! user "A" 100000 "monthly"))
+            (b (budget::create-budget! user "B" 100000 "monthly"))
+            (c (budget::create-budget! user "C" 100000 "monthly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "monthly")))
+        (budget::set-surplus-budget! user surplus)
+        (budget::process-payday user source)
+        (is (= 46667 (budget::leftover-cents a)))
+        (is (= 46667 (budget::leftover-cents b)))
+        (is (= 46667 (budget::leftover-cents c)))
+        (is (= 59999 (budget::leftover-cents surplus)))))))
+
+(test process-payday-converts-across-the-timeframe-grid
+  "The conversion pinned at both extremes of the legal range instead
+of only the pair the database happens to use: a yearly envelope
+against a biweekly paycheck (x14/365), a biweekly envelope against a
+monthly paycheck (x30/14). Same-timeframe conversion is the identity —
+the rescale-amount docstring claims it, the rounding math delivers —
+and gets one pinning test for free."
+  (with-test-db ()
+    ;; yearly envelope, biweekly paycheck: 36500 x 14/365 = 1400
+    (let ((user (fresh-test-user "grid-yearly")))
+      (let ((source (budget::create-income-source! user "Job" 200000 "biweekly"))
+            (env (budget::create-budget! user "Rent" 36500 "yearly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "weekly")))
+        (budget::set-surplus-budget! user surplus)
+        (budget::process-payday user source)
+        (is (= 1400 (budget::leftover-cents env)))))
+    ;; biweekly envelope, monthly paycheck: 20000 x 30/14 = 42857
+    (let ((user (fresh-test-user "grid-biweekly")))
+      (let ((source (budget::create-income-source! user "Job" 100000 "monthly"))
+            (env (budget::create-budget! user "Fun" 20000 "biweekly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "weekly")))
+        (budget::set-surplus-budget! user surplus)
+        (budget::process-payday user source)
+        (is (= 42857 (budget::leftover-cents env)))))
+    ;; monthly envelope, monthly paycheck: the identity, for free
+    (let ((user (fresh-test-user "grid-identity")))
+      (let ((source (budget::create-income-source! user "Job" 50000 "monthly"))
+            (env (budget::create-budget! user "Same" 12345 "monthly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "weekly")))
+        (budget::set-surplus-budget! user surplus)
+        (budget::process-payday user source)
+        (is (= 12345 (budget::leftover-cents env)))))))
+
+;;; ---------------------------------------------------------------------
+;;; Decision 4 at suite level: transactions are facts. The two
+;;; wrong-unit presses of 2026-12-23 stay in the ledger — the fix
+;;; changes the next press, not the ledger's memory. No future change
+;;; may smuggle in a migration.
+;;; ---------------------------------------------------------------------
+
+(test process-payday-leaves-history-intact
+  "Seed the era's rows by hand — the postmortem's five monthly
+envelopes and Surplus, plus the wrong-unit press's payday row and its
+four credits — then press again under the fix. The seeded rows survive
+byte-identical: same amounts, same count. The new press writes its own
+six transaction rows in paycheck units. Leftover is the live sum
+across both eras, which is the ledger being the ledger."
+  (with-test-db ()
+    (let ((user (fresh-test-user "era")))
+      (let ((source (budget::create-income-source! user "work" 427960 "biweekly"))
+            (tithe (budget::create-budget! user "Tithe" 129260 "monthly"))
+            (pm (budget::create-budget! user "Preston and Martina" 126000 "monthly"))
+            (lsys (budget::create-budget! user "LightSys" 20192 "monthly"))
+            (mort (budget::create-budget! user "Mortgage" 271777 "monthly"))
+            (tail (budget::create-budget! user "Stafford-Youtube" 159263 "monthly"))
+            (surplus (budget::create-budget! user "Surplus" 0 "monthly")))
+        (budget::set-surplus-budget! user surplus)
+        ;; the era's press, written as facts: a payday row and its
+        ;; four credits, exactly as budget.db carries them
+        (let ((era-payday (budget::create-payday! user source "2026-12-23" nil)))
+          (budget::add-credit! tithe 129260 :description "work"
+                               :tx-date "2026-12-23" :automated t :payday-id era-payday)
+          (budget::add-credit! pm 126000 :description "work"
+                               :tx-date "2026-12-23" :automated t :payday-id era-payday)
+          (budget::add-credit! lsys 20192 :description "work"
+                               :tx-date "2026-12-23" :automated t :payday-id era-payday)
+          (budget::add-credit! mort 152508 :description "work"
+                               :tx-date "2026-12-23" :automated t :payday-id era-payday)
+          ;; the fixed press, inside the era's scope so the comparison
+          ;; can name both paydays
+          (let ((new-payday (budget::process-payday user source
+                                                   :payday-date "2026-12-24")))
+            (budget::with-db (d)
+              ;; the era's rows: untouched, byte-identical
+              (let ((era-rows (sqlite:execute-to-list
+                               d "SELECT budget_id, amount_cents FROM transactions
+                                  WHERE payday_id = ? ORDER BY id" era-payday)))
+                (is (= 4 (length era-rows)))
+                (is (equal '((1 . 129260) (2 . 126000) (3 . 20192) (4 . 152508))
+                            (map 'list (lambda (row) (cons (first row) (second row)))
+                                 era-rows))))
+              ;; the new press: converted amounts, six rows
+              (let ((new-rows (sqlite:execute-to-list
+                               d "SELECT budget_id, amount_cents FROM transactions
+                                  WHERE payday_id = ? ORDER BY id" new-payday)))
+                (is (= 6 (length new-rows)))
+                (is (equal '((1 . 60321) (2 . 58800) (3 . 9423)
+                            (4 . 126829) (5 . 74323) (6 . 98264))
+                            (map 'list (lambda (row) (cons (first row) (second row)))
+                                 new-rows)))))))
+        ;; leftover is the live sum across both eras — and the era's
+        ;; press left no residue, so Surplus only ever caught the new
+        ;; press's 98264
+        (is (= (+ 129260 60321) (budget::leftover-cents tithe)))
+        (is (= (+ 152508 126829) (budget::leftover-cents mort)))
+        (is (= 98264 (budget::leftover-cents surplus)))))))
+
+;;; ---------------------------------------------------------------------
+;;; Item 2's domain helper: what the envelopes ask of each paycheck,
+;;; in that paycheck's units. The addition that should have existed
+;;; from day one.
+;;; ---------------------------------------------------------------------
+
+(test paycheck-demand-excludes-surplus-and-converts
+  "The postmortem's monthly envelopes (sum 706492) convert to 329696
+per biweekly paycheck — probe 2's number, live. The surplus envelope's
+fat target is excluded (its target is ignored at allocation) and a
+soft-deleted envelope's fat target is excluded (deleted envelopes are
+not active): the answer tells the truth about what Pay Day will do,
+not what the envelopes nominally ask."
+  (with-test-db ()
+    (let ((user (fresh-test-user "demand")))
+      (let ((source (budget::create-income-source! user "work" 427960 "biweekly"))
+            (surplus (budget::create-budget! user "Surplus" 999999 "monthly"))
+            (ended (budget::create-budget! user "Ended" 888888 "monthly")))
+        (budget::create-budget! user "Tithe" 129260 "monthly")
+        (budget::create-budget! user "Preston and Martina" 126000 "monthly")
+        (budget::create-budget! user "LightSys" 20192 "monthly")
+        (budget::create-budget! user "Mortgage" 271777 "monthly")
+        (budget::create-budget! user "Stafford-Youtube" 159263 "monthly")
+        (budget::set-surplus-budget! user surplus)
+        (budget::soft-delete-budget! ended)
+        (is (= 329696 (cdr (assoc source (budget::paycheck-demand user)))))))))
 
 (test process-payday-refuses-a-foreign-source
   "One user's paycheck source is not another's to press Pay Day with.

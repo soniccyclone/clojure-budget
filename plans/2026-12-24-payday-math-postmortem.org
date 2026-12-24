@@ -290,8 +290,11 @@ go-ahead, not on a decision.
 Process: this file is the plan of record for items 1+2. It is
 committed into the repo's =plans/= first (2026-12-24), per repo
 standard — tracked in source control before a single line of fix
-code exists. On go-ahead: implement on =common-lisp=. PR:
-https://github.com/soniccyclone/clojure-budget/pull/new/common-lisp.
+code exists. Go-ahead given 2026-12-24: implement on feature branch
+=payday-unit-fix=, worked through the necklace pipeline
+(.necklace/2026-12-24-payday-unit-mismatch/), and land it as a PR
+into =common-lisp= — that branch stays clean until the PR says
+otherwise.
 
 * The fix, specced
 
