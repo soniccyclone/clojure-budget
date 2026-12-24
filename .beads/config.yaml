@@ -73,3 +73,6 @@
 
 sync:
     remote: "git+ssh://git@github.com/soniccyclone/clojure-budget.git"
+export:
+    auto: true
+    git-add: true
