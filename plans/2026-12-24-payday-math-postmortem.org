@@ -1,0 +1,445 @@
+#+TITLE: Payday math postmortem: what budget.db actually says
+#+OPTIONS: toc:2 num:nil ^:nil
+#+DATE: 2026-12-24
+#+SETUPFILE: ~/.claude/skills/org-plan/themes/default.setup
+
+* Goal
+
+You ran the critical user journeys against the real =budget.db=, found
+the math wrong, and asked how it even happened. Here is the autopsy,
+straight from the database and the code that wrote it.
+
+It is an arithmetic error. Grade-school level. Your paycheck is
+denominated in /biweekly/ units — $4,279.60 every 14 days. Your budget
+targets are denominated in /monthly/ units. Somewhere between the two,
+the app compared them raw: no conversion, no factor, no unit check.
+Dimensional analysis, flunked. In C you would get a compiler warning;
+in a budget app it cost you ten starved envelopes and a mortgage that
+punched through its own ceiling.
+
+Everything below was established read-only: a dump of =budget.db=
+through SBCL + =sqlite= (the database was not touched, not even a
+little) plus a read of the code that produced the rows. No code gets
+modified until you say so.
+
+Status, 2026-12-24: the fix menu this document used to end with was a
+menu. It is now a decision-complete spec — every open question
+answered the same day, your word being "the defaults" across the
+board. Nothing implemented, no dollars spent, =budget.db= untouched.
+Awaiting go-ahead.
+
+* Findings
+
+** What is in the database
+
+One user (foo), one income source, fifteen envelopes, two paydays.
+
+- Income: =work=, *427960¢ ($4,279.60) per /14/ days* — biweekly
+- Targets: all fifteen entered as =monthly=, summing to *706492¢
+  ($7,064.92) per /30/ days*
+- Two payday rows, *both dated 2026-12-23*, both from source =work= —
+  deliberate: you pressed twice to simulate a full month. The app
+  handled that correctly (finding 3)
+
+What each Pay Day press did (identical both times):
+
+| Envelope               | Target ¢ | Each press ¢ | After 2 presses ¢ |
+|------------------------+----------+--------------+-------------------|
+| 1 Tithe                 | 129260   | 129260       | 258520            |
+| 2 Preston and Martina   | 126000   | 126000       | 252000            |
+| 3 LightSys              |  20192   |  20192       |  40384            |
+| 4 Mortgage              | 271777   | 152508 (capped) | *305016 — over its own target by 33239* |
+| 5–14 Stafford … Youtube | 159263   | *0*          | *0*               |
+| 15 Surplus              |      0   | 0 (no residue) | 0               |
+| *Total credited*        |          | *427960*     | *855920*           |
+
+The addition inside a single press is exact to the cent: 129260 +
+126000 + 20192 + 152508 = 427960 = the paycheck. Do not mistake that
+for exoneration. Adding wrongly-scaled numbers and landing on the
+exact sum you expected is still wrong — the units are the error, and
+the starvation and the doubling are downstream of it. A abacus does
+the same addition just as correctly.
+
+** What the code does
+
+- =amount_cents= on a budget is defined as a *per-paycheck* allocation
+  target (~src/schema/schema.sql:22~). The =timeframe= column sits
+  right next door (~src/schema/schema.sql:23~), and the payday path
+  never knocks.
+- =process-payday= (~src/domain/payday.lisp:61~) reads the paycheck,
+  checks the surplus budget exists, and hands =list-budgets= output to
+  =allocate-paycheck= (~src/domain/payday.lisp:101-106~).
+- =list-budgets= orders by =id~ (~src/domain/budgets.lisp:73~), so
+  your fill order is your typing order. Tithe outranks Groceries
+  because you typed it first. That is a policy decision pretending to
+  be a sort.
+- =allocate-paycheck= (~src/domain/payday.lisp:27-50~) fills
+  sequentially in that order, each budget capped by its target and by
+  whatever is left; residue goes to Surplus; zero allocations get
+  dropped. Over-subscribed paycheck: the code says the quiet part out
+  loud — "later budgets simply get nothing this time"
+  (~src/domain/payday.lisp:33~). The function takes =(budget-id .
+  target)= pairs; there is no timeframe parameter and no normalization
+  anywhere in it. It cannot even /represent/ the conversion, let alone
+  do it.
+- The route (~src/web.lisp:277-304~) checks source ownership and date
+  shape. It does not check whether a payday for that source and date
+  already exists. Neither does =process-payday=. The transaction lock
+  guards against /simultaneous/ presses double-paying from a stale
+  read (~src/domain/payday.lisp:65-68~), not against pressing the
+  button twice.
+- Nothing in =src/= sums targets against income. I grepped. There is
+  no warning to find because there was never a warning to write.
+
+** The two presses, hop by hop
+
+#+INCLUDE: "~/.claude/skills/org-plan/diagrams/sequence.html" export html
+#+BEGIN_EXPORT html
+<div id="payday">Diagram did not render: open the browser console.</div>
+<script>
+orgPlanSequence('payday', {
+  lanes: [
+    {id: 'user', label: 'You', sub: 'browser'},
+    {id: 'web', label: 'web.lisp', sub: 'POST /payday'},
+    {id: 'domain', label: 'payday.lisp', sub: 'allocate-paycheck'},
+    {id: 'db', label: 'budget.db', sub: 'SQLite'}
+  ],
+  phases: {
+    press1: {label: '1 · Pay Day (first press)', tag: 'built · committed'},
+    press2: {label: '2 · Pay Day (same date, again)', tag: 'built · committed'}
+  },
+  stores: [{id: 'db', label: 'Envelope balances (leftover = live SUM)'}],
+  init: {db: '15 envelopes at 0 | targets total 706492¢/month\nincome: work 427960¢ BIWEEKLY | surplus budget: id 15'},
+  startLabel: 'Before any Pay Day',
+  steps: [
+    {ph: 'press1', from: 'user', to: 'web', tag: 'browser', label: 'POST /payday {source: work, date: 2026-12-23}'},
+    {ph: 'press1', from: 'web', to: 'domain', tag: 'built', label: 'process-payday: BEGIN IMMEDIATE, read paycheck 427960¢, surplus exists (id 15)',
+     note: 'src/domain/payday.lisp:78-98. The paycheck arrives in biweekly units; the targets arrive in monthly units. Nothing converts. Nobody notices.'},
+    {ph: 'press1', from: 'domain', to: 'domain', tag: 'built', label: 'allocate-paycheck, targets in id order|Tithe 129260 · Preston and Martina 126000 · LightSys 20192|Mortgage min(271777, 152508 left) = 152508|budgets 5-14: paycheck already empty, get 0|residue 0, so Surplus gets nothing',
+     note: 'THE ARITHMETIC ERROR: raw monthly targets compared against a biweekly paycheck, the 14/30 factor never applied (schema.sql:22, budgets.lisp:20-21). Then sequential fill starves the tail: "later budgets simply get nothing" (payday.lisp:33, tested at test/domain.lisp:391).'},
+    {ph: 'press1', from: 'domain', to: 'db', tag: 'built', label: 'INSERT paydays row + 4 credit transactions, one transaction',
+     note: 'src/domain/payday.lisp:107-114. Sums to exactly 427960¢ — correct addition of wrongly-scaled numbers.',
+     state: {db: 'Tithe 129260 | Preston and Martina 126000 | LightSys 20192|Mortgage 152508 (partial) | Stafford…Youtube 0 | Surplus 0'}},
+    {ph: 'press2', from: 'user', to: 'web', tag: 'browser', label: 'POST /payday again, same date — deliberate, simulating a full month',
+     note: 'The second press is yours on purpose. The app takes it without comment and that is the right call: each press is one paycheck (web.lisp:277-304, no same-date guard by design).'},
+    {ph: 'press2', from: 'domain', to: 'db', tag: 'built', label: 'second paydays row + the same 4 credits again',
+     note: 'Everything doubles. Mortgage 305016¢ cumulative now exceeds its own 271777¢ target by 33239¢ — measured in the wrong units from the first hop.',
+     state: {db: 'Tithe 258520 | Preston and Martina 252000 | LightSys 40384|Mortgage 305016 > target 271777 | envelopes 5-14 still 0'}}
+  ]
+});
+</script>
+#+END_EXPORT
+
+* How it happened
+
+** 1. The arithmetic error: biweekly paycheck, monthly targets, no conversion
+
+Elementary dimensional analysis, flunked. Your paycheck: $4,279.60
+every /14/ days. Your targets: monthly figures — Mortgage $2,717.77,
+Groceries $400.00, and so on, timeframe =monthly=. =allocate-paycheck=
+compared them raw: =amount_cents= is read as a per-paycheck number
+(~src/schema/schema.sql:22~), and the function signature has no
+timeframe parameter — nothing in the payday path ever multiplies by
+the app's own conversion factor, days(paycheck)/days(timeframe) =
+14/30 (~src/domain/budgets.lisp:20-21~, the same convention
+=rescale-timeframe= implements). The factor exists. It ships with the
+app. The payday path never calls it.
+
+The conversion was promised twice and delivered zero times. The
+=budgets.lisp= header says the timeframe "feeds exactly two things:
+paycheck math (step 5) and rescale" (~src/domain/budgets.lisp:7~). The
+plan's Decision 7 says timeframes are "used for paycheck math"
+(~plans/2026-12-23-sbcl-budget-rewrite.org:37~). The step-5 code never
+reads the column it was promised. Rescale was the manual hatch — flip
+the timeframe and the amount converts — but nothing forces you through
+it, and the budgets page cheerfully prints "monthly" next to your
+number, which reads exactly like a monthly number.
+
+Now do the math the app should have done. $7,064.92/month × 14/30 =
+*≈$3,296.96 per paycheck* of correctly-scaled targets. The paycheck is
+$4,279.60. /Every envelope fits, with ≈$982.64 landing in Surplus each
+press./ Instead the app summed the raw monthly numbers ($7,064.92),
+declared the paycheck 65% short, and starved ten envelopes to zero.
+Mortgage's correct biweekly share is ≈$1,268.29; it got a $1,525.08
+partial fill, doubled to $3,050.16 over two presses, and punched
+$332.39 through its own monthly target — because it was being measured
+in the wrong units from the very first hop.
+
+** 2. Sequential fill starves the tail (downstream, by design, silent)
+
+With targets at 165% of income /because of the unit error/, the
+sequential fill does exactly what it was documented, commented, and
+tested to do (~src/domain/payday.lisp:17-24~, ~test/domain.lisp:391~):
+envelopes 1–4 get paid, envelope 4 gets whatever is left over, and
+envelopes 5–14 — Stafford, We Energies, Water and Trash, Car
+Insurance, Gas, Groceries, Crunchyroll, both Spectrums, Youtube
+Premium, $1,592.63 a month of them — get zero, every press, forever.
+Surplus gets zero because the residue is exactly zero. And the order
+you get paid in is the order you typed the envelopes in, because
+=list-budgets= orders by =id~.
+
+No page shows Σ-targets vs. income. You had no way to see the
+over-subscription from the UI; it was only visible in the database,
+which is where bugs go to hide.
+
+** 3. Two presses, deliberate — and handled correctly
+
+You pressed Pay Day twice, same date, to simulate a full month of
+paychecks. The app took both, treated each as one paycheck, stacked
+the allocations, and kept leftover cumulative. That is exactly right —
+the transaction lock guards /concurrent/ presses; /repeated/ ones are
+yours to make. The doubling is not a bug; it is the simulation
+working.
+
+What the simulation did expose is the unit error. Scaled correctly,
+two presses would fund every envelope proportionally: Mortgage would
+sit at 2 × ≈$1,268.29 ≈ $2,536.58 against its $2,717.77 monthly
+target — 93% funded, like everything else. Stacked on the wrong
+units, envelopes 1–4 got paid twice while envelopes 5–14 got *zero
+for the entire simulated month*, and Mortgage's cumulative $3,050.16
+punched $332.39 through its own target. The doubling is correct
+arithmetic on the wrong numbers.
+
+* The honest ledger
+
+- *The bug — the arithmetic error:* allocation mixed units. Biweekly
+  paycheck cents compared against monthly target cents, the app's own
+  14/30 factor never applied, although Decision 7 and the
+  =budgets.lisp= header both promised paycheck math would use the
+  timeframe. The promise was in the docs; the docs do not run.
+- *Consequences of the bug:* the over-subscription (165%), the
+  starvation of envelopes 5–14, Mortgage punching through its target.
+  With the units converted correctly, none of them happen — the
+  paycheck covers everything with ≈$982.64 to spare.
+- *By design, documented, tested (but only sane once units are
+  fixed):* sequential fill in creation order; residue to Surplus; zero
+  allocations dropped; one payday row per press; leftover cumulative
+  since creation (~plans/2026-12-23-sbcl-budget-rewrite.org:37~). The
+  design is fine. It was handed the wrong numbers.
+- *Adjacent gap:* no over-subscription visibility anywhere. The budgets
+  page should be able to say "your envelopes ask for $7,064.92/month
+  ≈ $3,296.96 per paycheck; your paycheck is $4,279.60." A budget app
+  that cannot do that addition is not pulling its weight.
+- *Confirmed correct:* the same-date double press. You pressed twice
+  on purpose to simulate a month; the app took both, stacked them,
+  and kept leftover cumulative. That handling was right and stays.
+- *Worth remembering:* the plan's own payday diagram says "pct ×
+  paycheck per budget" (~plans/2026-12-23-sbcl-budget-rewrite.org:72~)
+  — percent allocation was the prototype's rule, and a percent of a
+  paycheck is unit-consistent /by construction/. The implementation
+  became sequential fill of absolute cents, and the percent idea was
+  explicitly shelved (~plans/2026-12-23-sbcl-budget-rewrite.org:155~).
+  Percent allocation would have made this arithmetic error structurally
+  impossible — the units could never drift because there would be no
+  units to drift. That swap is the other half of the story.
+
+* Decisions (settled 2026-12-24)
+
+This section replaces the old fix menu. Four questions were open
+this afternoon; you took the defaults across the board, and every
+default resolves to the app's own conventions rather than a new
+invention. Nothing is left hanging. Implementation waits on a
+go-ahead, not on a decision.
+
+1. *Scope: items 1 and 2, one change.* The unit fix and the
+   visibility that would have caught it ship together on
+   =common-lisp=: the fix makes the numbers right, the block makes
+   them visible, and one reviewable PR beats two. Item 3 (percent
+   allocation) is deferred to its own plan — it changes the fill
+   rule's semantics, and a bug fix does not smuggle in a redesign.
+
+2. *The conversion lives at the call site, and it already
+   exists.* =rescale-amount= (~src/domain/budgets.lisp:34~) is the
+   app's one rate-preserving conversion — amount × days(new)/
+   days(old), half-up — and the payday conversion is exactly
+   =(rescale-amount target budget-timeframe paycheck-timeframe)=.
+   No new money math gets written: =process-payday= reads the
+   income source's timeframe — the column one word away in the
+   SELECT it never read — and converts each target before handing
+   =allocate-paycheck= its fill list. =allocate-paycheck= keeps
+   its signature and its tested pure contract; it gains exactly
+   one docstring line. The rejected alternative — folding the
+   conversion into =allocate-paycheck= itself — would rewrite a
+   tested contract to guard a function with exactly one caller.
+   One source of truth per rule: the days convention in
+   =*budget-timeframe-days*= (~src/domain/budgets.lisp:20~) stays
+   where it is; the payday path finally knocks.
+
+3. *Rounding drift is accepted, pinned, and Surplus absorbs it.*
+   Fifteen envelopes rounded half-up individually drift a cent or
+   two from the exact sum; the residue lands in Surplus and eats
+   it. =rescale-budget!= already owns this exact concession —
+   "rescaling twice may drift by a cent; the pure tests pin
+   exactly how much" — and the new tests pin exact allocations the
+   same way. Penny-exact allocation was considered and rejected:
+   more machinery, cents you will not miss. Both operands of the
+   conversion are non-negative on this path by the schema's own
+   checks, so half-up is the whole story — no negative-rounding
+   edge cases to design around.
+
+4. *The two wrong-unit presses stay in the ledger.* Transactions
+   are facts. =budget.db= is read-only to me, always: the old rows
+   remain, Mortgage keeps its 305016¢ scar, and the new math
+   applies from the next press forward. A clean re-simulation is
+   your press, after the fix lands.
+
+5. *The same-date guard stays off the menu.* Settled earlier: the
+   double press was deliberate, the handling was correct, nothing
+   needs guarding.
+
+Process: this file is the plan of record for items 1+2. It is
+committed into the repo's =plans/= first (2026-12-24), per repo
+standard — tracked in source control before a single line of fix
+code exists. On go-ahead: implement on =common-lisp=. PR:
+https://github.com/soniccyclone/clojure-budget/pull/new/common-lisp.
+
+* The fix, specced
+
+** Item 1 — the unit conversion
+
+The bug in one sentence: =process-payday= reads =SELECT name,
+amount_cents FROM income_sources= (~src/domain/payday.lisp:84~)
+and never reads the =timeframe= column sitting right next to it,
+so monthly targets meet a biweekly paycheck raw.
+
+The changes, exhaustively:
+
+- =src/domain/payday.lisp=, =process-payday=: the income-source
+  SELECT gains =timeframe=, and the fill list (~payday.lisp:101-106~)
+  stops being =(id . amount)= pairs. =list-budgets= rows are
+  =(id name amount timeframe ...)=, so each target converts from
+  its own timeframe to the paycheck's at the one place the list
+  is built: =(cons (first row) (rescale-amount (third row)
+  (fourth row) paycheck-timeframe))=. A comment at the call site
+  names the intent — "rescale" reads odd inside payday, and the
+  next hacker will wonder.
+
+- =src/domain/payday.lisp=, =allocate-paycheck=: untouched. Same
+  signature, same pure contract, same behavior. Its docstring
+  gains one line — targets arrive in paycheck units, the caller
+  did the conversion — so the contract is stated instead of
+  assumed.
+
+- =test/domain.lisp=: the pure =allocate-paycheck= suite survives
+  byte-identical; the function it tests did not change. The
+  =process-payday= suite gets unit-correct expectations, pinned
+  here so nobody has to invent them later:
+
+  - =setup-payday-scenario= (biweekly paycheck 200000¢, weekly
+    budgets): Fun Money 50000→100000, Gas 10000→20000, residue
+    140000→80000. =process-payday-fills-the-envelopes= and
+    =process-payday-twice-accumulates= assert the converted
+    numbers — Fun at 200000¢ after two presses.
+  - =process-payday-over-subscribed-pays-nothing-extra=: the
+    weekly budgets become 70000 / 50000 / 10000 — converting to
+    140000 / 100000 / 20000 against the same 200000¢ paycheck —
+    which preserves the test's exact shape: early fills, second
+    partial (60000¢), tail starves, no residue, surplus untouched.
+
+- New tests, money math tested like money math deserves:
+
+  - *The regression test is the postmortem itself.* The four
+    named envelopes — Tithe 129260, Preston and Martina 126000,
+    LightSys 20192, Mortgage 271777 — plus one monthly envelope
+    of 159263¢ standing in for 5–14: targets summing to exactly
+    the database's 706492¢, against the database's 427960¢
+    biweekly paycheck. Every allocation pinned by hand, half-up:
+    60321, 58800, 9423, 126829, 74323 — Σ 329696, Surplus
+    catches the 98264¢ residue. This is the scenario that
+    starved ten envelopes; the test is its headstone and its
+    proof.
+  - *Drift pinned.* Three monthly envelopes of 100000¢ each,
+    biweekly paycheck 200000¢: each converts to 46667¢ (14/30,
+    half-up), Σ 140001¢ where the exact sum rounds to 140000¢ —
+    a real cent of drift, and the test pins it: allocations
+    46667 × 3, residue 59999¢.
+  - *The timeframe grid.* A yearly budget against a biweekly
+    paycheck (×14/365) and a biweekly budget against a monthly
+    paycheck (×30/14), pinning the conversion at both extremes
+    of the legal range instead of only the pair the database
+    happens to use. Same-timeframe conversion is the identity —
+    the =rescale-amount= docstring claims it, the rounding math
+    delivers — and gets one pinning test for free.
+
+** Item 2 — show the math
+
+=src/templates/budgets.lisp= renders the income sources already,
+and =list-income-sources= (~src/domain/income.lisp:34~) already
+answers =(id name amount timeframe)=. Two pieces:
+
+- A domain helper in =src/domain/payday.lisp= — =paycheck-demand=
+  — answering, per income source: the sum of active budget
+  targets converted to that paycheck's units. The surplus budget
+  is excluded: its target is ignored at allocation, and the
+  block tells the truth about what Pay Day will actually do,
+  not about what the envelopes nominally ask. Tested against
+  the test schema like every other money function.
+
+- The budgets page renders it per income source in the income
+  section: what the envelopes ask for per paycheck, next to the
+  paycheck amount, and a flag with the overage when they
+  over-subscribe it. "Your envelopes ask for $3,296.96 per
+  paycheck; your paycheck is $4,279.60." Zero JavaScript, per
+  the repo standard — plain server-rendered HTML in the
+  existing card style, the GET route and every PRG redirect
+  untouched.
+
+The over-subscription that hid in the database for a month now
+sits on the page where you would have seen it.
+
+** Item 3 — deferred
+
+Percent allocation — the prototype's rule, which "prevents
+rounding errors" and would have made unit drift structurally
+impossible — stays shelved per the rewrite plan's own decision
+(~plans/2026-12-23-sbcl-budget-rewrite.org:155~). If it ever
+happens it gets its own plan. This fix does not smuggle it in.
+
+* What stays untouched
+
+- =budget.db= — read-only to me, always. The fix changes the next
+  press, not the ledger's memory.
+- The schema. No migration, no new column: =timeframe= already
+  ships on both tables. The bug was never reading one of them.
+- The =allocate-paycheck= signature and pure contract.
+- Sequential fill in creation order, residue to Surplus, zero
+  allocations dropped, leftover cumulative — the design that was
+  fine and handed wrong numbers.
+- The same-date double press. Deliberate, correct, stays.
+
+* Verification
+
+** How the diagnosis was established
+
+So you can check it yourself:
+
+- Read-only dump of =budget.db= (SBCL + =sqlite=, zero writes; the
+  database was not modified). The leftover numbers match the credit
+  rows exactly: leftover is a live SUM, and it agrees to the cent.
+- Per-press arithmetic reconciles: 129260 + 126000 + 20192 + 152508 =
+  427960, twice. Mortgage cumulative 2 × 152508 = 305016 > 271777.
+- The correct-units math above is the app's own convention:
+  706492 × 14/30 ≈ 329696¢; 271777 × 14/30 ≈ 126829¢;
+  427960 − 329696 = 98264¢ (~src/domain/budgets.lisp:20-21~).
+- Code read end to end: ~src/domain/payday.lisp~,
+  ~src/domain/budgets.lisp~, ~src/web.lisp:277~,
+  ~src/schema/schema.sql:22~, ~test/domain.lisp:356~.
+- Nothing in =src/= sums targets against income (grep), which is
+  itself a finding.
+
+** How the fix verifies
+
+- Full test suite green on =common-lisp=: the pure
+  =allocate-paycheck= suite byte-identical, the =process-payday=
+  suite recomputed under the conversion, the regression test
+  pinning the postmortem's own numbers to the cent, the drift
+  pin, and the timeframe grid.
+- =budget.db= provably untouched: a read-only dump before and
+  after the change, diffed — identical row counts, identical
+  contents. The fix changes code, not data.
+- Item 2's block renders the postmortem's own arithmetic on the
+  budgets page — $7,064.92/month, ≈$3,296.96 per paycheck,
+  against $4,279.60 — the addition that should have existed from
+  day one.
+- You press Pay Day. That is the final verification, and it is
+  yours to make.
