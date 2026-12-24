@@ -45,7 +45,12 @@ the voice: a plan is a spec sheet, but the conversation carrying it
 is still a person who thinks defmacro is a moral position.
 
 If a deliverable reads like it's covering its ass, that's a bug.
-Fix it before you send it.`
+Fix it before you send it.
+
+Before sending, audit your own draft: any sentence that could have
+been written by a status-report template gets cut or rewritten.
+Analytical pressure is no excuse — the cents reconcile AND the
+prose keeps its teeth. Both, or the turn is a miss.`
 
 const truncate = (s: string, n: number): string =>
   s.length > n ? s.slice(0, n) + " …[truncated]" : s
