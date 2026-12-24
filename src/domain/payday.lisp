@@ -27,7 +27,9 @@
 (defun allocate-paycheck (paycheck-cents allocations &key surplus-id)
   "Pure money math: PAYCHECK-CENTS in, a list of (budget-id . cents)
 credit allocations out, in fill order with the surplus residue last.
-ALLOCATIONS is a list of (budget-id . target-cents) pairs; negative
+ALLOCATIONS is a list of (budget-id . target-cents) pairs; targets
+arrive in paycheck units — the caller converted them from each budget's
+own timeframe, and this function never sees a timeframe; negative
 targets count as zero. Zero allocations are dropped. SURPLUS-ID
 receives the residue and is otherwise skipped — it is never
 double-dipped. Over-subscribed paycheck: later budgets simply get
@@ -77,17 +79,19 @@ lose it is a broken payday."
     (error "payday date must be YYYY-MM-DD (got ~S)" payday-date))
   (with-db-transaction ()
     (with-db (d)
-      ;; The source must exist AND belong to the user; its name and
-      ;; amount come in the same breath — the name becomes the credit
-      ;; description, the amount is the paycheck.
+      ;; The source must exist AND belong to the user; its name,
+      ;; amount, and — the column this path used to ignore — its
+      ;; timeframe come in the same breath. The name becomes the
+      ;; credit description, the amount is the paycheck, the timeframe
+      ;; is the unit every target gets converted into.
       (let ((rows (sqlite:execute-to-list
-                   d "SELECT name, amount_cents FROM income_sources
+                   d "SELECT name, amount_cents, timeframe FROM income_sources
                        WHERE id = ? AND user_id = ?"
                    income-source-id user-id)))
         (unless rows
           (error "income source ~D does not belong to user ~D"
                  income-source-id user-id))
-        (destructuring-bind (source-name paycheck-cents) (first rows)
+        (destructuring-bind (source-name paycheck-cents paycheck-timeframe) (first rows)
           ;; Surplus: must exist, be active, and be the user's own.
           (let ((surplus-id (surplus-budget-id user-id)))
             (unless (and surplus-id
@@ -98,10 +102,25 @@ lose it is a broken payday."
                      user-id))
             ;; Fill list: every active budget in creation order; the
             ;; surplus row rides along and allocate-paycheck skips it.
+            ;;
+            ;; The paycheck arrives in its own units and the envelopes
+            ;; in theirs — convert every target from its own timeframe
+            ;; into paycheck units HERE, the one place the fill list is
+            ;; built, so allocate-paycheck never has to know a
+            ;; timeframe exists. "rescale" reads odd inside payday, but
+            ;; it is the app's one rate-preserving conversion (amount ×
+            ;; days(new)/days(old), half-up) — the same rule the
+            ;; rescale button runs, and one source of truth per rule.
+            ;; Rounding drift of a cent or two is accepted (plan
+            ;; decision 3) and Surplus absorbs it.
             (let ((allocations
                    (allocate-paycheck
                     paycheck-cents
-                    (map 'list (lambda (row) (cons (first row) (third row)))
+                    (map 'list
+                         (lambda (row)
+                           (cons (first row)
+                                 (rescale-amount (third row) (fourth row)
+                                                paycheck-timeframe)))
                          (list-budgets user-id))
                     :surplus-id surplus-id)))
               (let ((payday-id (create-payday! user-id income-source-id
