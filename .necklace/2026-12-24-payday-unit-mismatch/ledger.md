@@ -180,6 +180,31 @@ Work order: `0eq` first (P0, and `yyq` waits on it), `xt5` whenever,
 `yyq` last. Tests first, red, then implementation, then green — per
 bead, full suite after each.
 
+## Baseline verification (before any code changes)
+
+The plan's verification pins a read-only dump of `budget.db` before
+and after the change, diffed. Method: the original is never opened by
+any script here — it is copied (the `-wal` sidecar is 0 bytes, so the
+copy is faithful) and the COPY is dumped, every row of every table in
+id order, by `repl/04-budget-db-untouched.lisp`. The dump itself is
+kept in `/tmp/opencode/payday-verify/` and NOT committed: it carries
+the user's PBKDF2 hash. The script is committed; the checksum is not
+secret and goes here.
+
+Baseline, 2026-12-24, before a single line of fix code:
+
+- `budget.db` sha256: `57fcaedf237dec4c04ede7462be97b81adaef03a8eef20c7b1471f1012859ed2`
+- Dump agrees with the postmortem to the row: 1 user (foo), 15
+  envelopes summing to exactly 706492¢ (hand-added: 129260+126000+
+  20192+271777+30801+40000+8000+10528+9000+40000+525+12794+5716+
+  1899+0), 1 income source (work, 427960¢, biweekly), 2 paydays both
+  2026-12-23, 8 transactions (4 credits per press: 129260/126000/
+  20192/152508).
+
+The after-dump and the sha re-run land in the final verification
+entry.
+
+
 
 
 
