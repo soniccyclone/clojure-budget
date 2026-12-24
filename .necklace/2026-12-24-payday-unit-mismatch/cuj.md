@@ -50,7 +50,7 @@ raw code does not produce.
 
 **Depends on:** — (first slice)
 
-**Beads:**
+**Beads:** clojure-budget-0eq
 
 ---
 
@@ -85,7 +85,7 @@ raw code does not produce.
 the helper does not exist, and the page renders no demand math today
 (probe 3: four searches, all NIL).
 
-**Beads:**
+**Beads:** clojure-budget-xt5
 
 ---
 
@@ -115,7 +115,7 @@ against the current code the new press re-credits raw numbers.
 **Depends on:** CUJ-01 — the outcome is CUJ-01's fix observed on a
 seeded ledger.
 
-**Beads:**
+**Beads:** clojure-budget-yyq
 
 ---
 

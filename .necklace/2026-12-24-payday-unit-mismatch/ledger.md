@@ -161,5 +161,25 @@ is recorded at the foot of `cuj.md`. It is not a suite test and does
 not become a bead; the probes' scratch-database discipline is the
 in-suite guard.
 
+## Beads breakdown
+
+Three CUJs, three beads, one label each (`cuj:CUJ-NN`):
+
+- `clojure-budget-0eq` — CUJ-01, P0 bug: the unit conversion.
+- `clojure-budget-xt5` — CUJ-02, P1 feature: demand visibility.
+- `clojure-budget-yyq` — CUJ-03, P1 task: history stays history.
+  Depends on `clojure-budget-0eq` (the outcome is the fix observed on
+  a seeded ledger), so `bd ready` correctly holds it back.
+
+Graph exported to `.beads/issues.jsonl` and staged; bead IDs written
+into each CUJ's `**Beads:**` line in `cuj.md`. No CUJ was skipped:
+none carried a `Blocked:` line, and all three `Beads:` lines were
+empty when the breakdown ran.
+
+Work order: `0eq` first (P0, and `yyq` waits on it), `xt5` whenever,
+`yyq` last. Tests first, red, then implementation, then green — per
+bead, full suite after each.
+
+
 
 
