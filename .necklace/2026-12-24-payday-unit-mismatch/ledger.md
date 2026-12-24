@@ -201,8 +201,40 @@ Baseline, 2026-12-24, before a single line of fix code:
   2026-12-23, 8 transactions (4 credits per press: 129260/126000/
   20192/152508).
 
-The after-dump and the sha re-run land in the final verification
-entry.
+## Final verification (2026-12-24)
+
+- Suite: 520 checks, 0 failures, `sbcl --load run-tests.lisp`.
+- CUJ-01 landed `03acdb8`, closing `0eq` and `yyq`: the conversion at
+  the call site via `rescale-amount`, the postmortem scenario as the
+  regression headstone, history pinned intact. Probe 1 re-run after
+  the fix prints the converted numbers on the live process:
+  60321/58800/9423/126829/74323 + Surplus 98264, Σ = the paycheck.
+- CUJ-02 landed `183015e`, closing `xt5`: `paycheck-demand` answers
+  per paycheck in that paycheck's units (329696 pinned), the income
+  card shows demand beside the paycheck and flags over-subscription
+  with the overage ($800.00 pinned). Zero JS, GET untouched.
+- CUJ-03's test was written red-first inside the `0eq` session — five
+  failing checks witnessed against the unfixed code — per the bead
+  dependency. The fix turns it green; the era rows survive
+  byte-identical.
+- `budget.db`: after-dump byte-identical to before-dump (44 lines
+  each, empty diff), and the original's sha256 is still
+  `57fcaedf237dec4c04ede7462be97b81adaef03a8eef20c7b1471f1012859ed2`.
+  The original was never opened by any script — copied, and the copy
+  dumped. The fix changes the next press, not the ledger's memory.
+- The scar, recorded so nobody re-meets it: a plain `let` binds
+  simultaneously. The overage binding `(max 0 (- demand-cents amount))`
+  referenced its sibling `amount`, compiled to a free global, and the
+  compiler's "undefined variable: AMOUNT" was right all along —
+  `let*` was the fix. The detour cost a dozen probes chasing homoglyphs,
+  stale fasls, and macrolets before a four-line minimal repro
+  (`(let ((x 1) (y (+ x 1))) y)`) settled it in one run. When the
+  compiler and your reading of the code disagree, write the minimal
+  repro before you suspect the compiler.
+
+All three beads closed; `bd list --status=open` is empty. The PR from
+`payday-unit-fix` into `common-lisp` is the handoff.
+
 
 
 
