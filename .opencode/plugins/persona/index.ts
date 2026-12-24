@@ -133,6 +133,11 @@ export default Plugin.define({
         })
         if (text && text.trim()) {
           event.result = { summary: text.trim() }
+          console.log(
+            `[persona] compaction takeover succeeded: ${text.trim().length} chars written in the voice`,
+          )
+        } else {
+          console.error("[persona] compaction takeover returned empty text; native summary will run")
         }
       } catch (e) {
         // Takeover failed. Leave result unset: OpenCode runs its own
