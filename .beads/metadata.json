@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "clojure_budget",
+  "project_id": "15aec265-1f2f-4912-86ee-b6379fd30c08"
+}
