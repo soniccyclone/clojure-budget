@@ -41,3 +41,84 @@ postmortem's own phrase, live in the process. The falsifier (Mortgage
 126829, Surplus 98264) did not fire: nothing converts. The postmortem's
 model of the code is right.
 
+### Probe 2 — every pinned number the plan asserts, checked against the live function
+
+Question: the plan pins exact cents for every test it intends to
+write. If `rescale-amount` disagrees with a single pin, the plan's
+arithmetic is wrong somewhere.
+
+What would prove me wrong: any pin that comes back different.
+
+Script: `repl/02-conversion-math.lisp`. Pure calls, no database.
+
+Result, 2026-12-24: every pin holds.
+
+- Regression scenario, monthly→biweekly: Tithe 60321, P&M 58800,
+  LightSys 9423, Mortgage 126829, tail 74323. Σ 329696; residue
+  427960 − 329696 = 98264. The postmortem's numbers, to the cent.
+- Drift pin: three 100000¢ monthly envelopes convert to 46667 apiece,
+  Σ 140001 against an exact 140000 — one real cent of drift, exactly
+  as the plan says, and the residue against a 200000¢ paycheck is
+  59999.
+- Timeframe grid: yearly→biweekly 36500→1400 (×14/365 exact),
+  biweekly→monthly 20000→42857 (×30/14), same-timeframe identity
+  12345→12345. Both extremes and the free case.
+- The existing test scenario's numbers converted: Fun 100000, Gas
+  20000, residue 80000; the over-subscribed trio 140000 / 100000 /
+  20000.
+
+No new questions. The plan's arithmetic is the function's arithmetic.
+
+### Probe 3 — row shapes, over-subscription shape today, and the page gap
+
+Question 1: the plan's fix sketch indexes the budget row as (id name
+amount timeframe ...) and the income row as (id name amount
+timeframe). If the live rows disagree, the sketch is wrong.
+
+Question 2: the over-subscribed scenario (weekly 70000/50000/10000
+against a 200000¢ biweekly paycheck) — what shape does it produce
+TODAY, in raw units? The plan claims the fixed math gives
+140000 / 60000 partial / 0 / 0 with no residue.
+
+Question 3: does the budgets page show any demand-vs-paycheck math
+today? (Item 2's gap.)
+
+Script: `repl/03-shapes.lisp`. Scratch database, real renders.
+
+Result, 2026-12-24:
+
+1. Shapes match: budget row `(1 "Tithe" 129260 "monthly" "church"
+   NIL)` — amount third, timeframe fourth, exactly where the fix
+   sketch reaches. Income row `(1 "work" 427960 "biweekly")`. The
+   column the payday path never reads is right there in the income
+   row too.
+2. Over-subscription today, raw: b1 70000 | b2 50000 | b3 10000 |
+   surplus 70000. Nothing starves and a third of the paycheck wanders
+   into Surplus — the wrong shape the plan's test rewrite exists to
+   replace, and a second face of the same unit error: with raw numbers
+   the app looks *generous*.
+3. The budgets page contains none of "per paycheck", "demand", "ask
+   for", "over-subscri" — all four searches come back NIL. The
+   over-subscription that hid in the database for a month is still
+   invisible on the page. Item 2's gap, confirmed live.
+
+No new questions. Research stopped here: three rounds, and the last
+round changed nothing.
+
+## Judgment calls
+
+- The plan is decision-complete — five decisions settled 2026-12-24
+  with the user taking defaults across the board — and the research
+  confirmed every one of its factual claims. The spec adopts the
+  plan's decisions wholesale; there is nothing left to argue about
+  at strategy level, and no judgment question reaches the user.
+  Non-interactive run authorized the same day: pipeline through to a
+  PR into `common-lisp`.
+- Item 3 (percent allocation) stays deferred per decision 1. The
+  probes found no reason to reopen it — the unit fix makes the
+  current fill rule correct, which was always the claim.
+- Scratch database only, every probe: `/tmp/budget-necklace-probe.db`,
+  deleted after each run. `budget.db` was never opened by any script
+  in this directory, before or after.
+
+
