@@ -680,6 +680,33 @@ across both eras, which is the ledger being the ledger."
         (is (= (+ 152508 126829) (budget::leftover-cents mort)))
         (is (= 98264 (budget::leftover-cents surplus)))))))
 
+;;; ---------------------------------------------------------------------
+;;; Item 2's domain helper: what the envelopes ask of each paycheck,
+;;; in that paycheck's units. The addition that should have existed
+;;; from day one.
+;;; ---------------------------------------------------------------------
+
+(test paycheck-demand-excludes-surplus-and-converts
+  "The postmortem's monthly envelopes (sum 706492) convert to 329696
+per biweekly paycheck — probe 2's number, live. The surplus envelope's
+fat target is excluded (its target is ignored at allocation) and a
+soft-deleted envelope's fat target is excluded (deleted envelopes are
+not active): the answer tells the truth about what Pay Day will do,
+not what the envelopes nominally ask."
+  (with-test-db ()
+    (let ((user (fresh-test-user "demand")))
+      (let ((source (budget::create-income-source! user "work" 427960 "biweekly"))
+            (surplus (budget::create-budget! user "Surplus" 999999 "monthly"))
+            (ended (budget::create-budget! user "Ended" 888888 "monthly")))
+        (budget::create-budget! user "Tithe" 129260 "monthly")
+        (budget::create-budget! user "Preston and Martina" 126000 "monthly")
+        (budget::create-budget! user "LightSys" 20192 "monthly")
+        (budget::create-budget! user "Mortgage" 271777 "monthly")
+        (budget::create-budget! user "Stafford-Youtube" 159263 "monthly")
+        (budget::set-surplus-budget! user surplus)
+        (budget::soft-delete-budget! ended)
+        (is (= 329696 (cdr (assoc source (budget::paycheck-demand user)))))))))
+
 (test process-payday-refuses-a-foreign-source
   "One user's paycheck source is not another's to press Pay Day with.
 And the refusal leaves nothing behind — no payday row, no credits."

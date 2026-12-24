@@ -84,16 +84,30 @@ default/surplus/end buttons. ROW is the positional budget row:
                              (:button :type "submit" :class "small danger"
                                       (str "end budget"))))))))
 
-(defun render-income-card (row)
-  "One income source's card: update and delete. ROW is
-(id name amount timeframe)."
-  (let ((id (first row))
-        (name (second row))
-        (amount (third row))
-        (timeframe (fourth row)))
+(defun render-income-card (row demand-cents)
+  "One income source's card: what the envelopes ask of it, update and
+delete. ROW is (id name amount timeframe); DEMAND-CENTS is what the
+active envelopes ask for, converted to this paycheck's units by
+paycheck-demand — the addition that should have existed from day one,
+printed next to the amount it competes with. Over-subscription gets a
+flag with the overage: the number that hid in the database, on the
+page where you would have seen it."
+  (let* ((id (first row))
+         (name (second row))
+         (amount (third row))
+         (timeframe (fourth row))
+         (overage (max 0 (- demand-cents amount))))
     (with-html-output-to-string (s)
       (:section :class "budget-card"
                 (:h3 (str name))
+                (:p :class "hint"
+                    (str (format nil "your envelopes ask for ~A per paycheck; your paycheck is ~A."
+                                 (format-dollars demand-cents)
+                                 (format-dollars amount)))
+                    (when (plusp overage)
+                      (htm " " (:span :class "tag"
+                                      (str (format nil "Over-subscribed by ~A"
+                                                   (format-dollars overage)))))))
                 (:form :method "post"
                        :action (format nil "/income/~D/update" id)
                        (:label (str "name")
@@ -128,7 +142,8 @@ read-only — p.7), the create form, and the income section."
            (ended (remove-if (lambda (row) (null (sixth row))) all))
            (default-id (default-budget-id user-id))
            (surplus-id (surplus-budget-id user-id))
-           (income (list-income-sources user-id)))
+           (income (list-income-sources user-id))
+           (demands (paycheck-demand user-id)))
       (htm
        (:h1 (str "budget"))
        (:h2 (str "envelopes"))
@@ -176,7 +191,7 @@ read-only — p.7), the create form, and the income section."
        (:p :class "hint"
            (str "where the money comes from. the paycheck math knows three frequencies — the schema's CHECK is the rule, not this dropdown."))
        (dolist (row income)
-         (str (render-income-card row)))
+         (str (render-income-card row (cdr (assoc (first row) demands)))))
        (:section :class "card"
                  (:h2 (str "new income source"))
                  (:form :method "post" :action "/income"

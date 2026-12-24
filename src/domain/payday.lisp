@@ -132,3 +132,29 @@ lose it is a broken payday."
                                :automated t
                                :payday-id payday-id))
                 payday-id))))))))
+
+(defun paycheck-demand (user-id)
+  "What the envelopes ask of each paycheck, in that paycheck's units:
+the sum of USER-ID's ACTIVE budget targets, each converted from its
+own timeframe into the paycheck's with the same rescale-amount
+conversion Pay Day runs at its call site — so the page and the press
+agree to the cent. The surplus envelope is excluded: its target is
+ignored at allocation, and counting it would tell a lie about what the
+press will do. Answers a list of (income-source-id . demand-cents)
+pairs, oldest source first. Zero envelopes asking zero is the truth,
+not a special case."
+  (let* ((counted (list-budgets user-id))
+         (surplus-id (surplus-budget-id user-id)))
+    (when surplus-id
+      (setf counted (remove surplus-id counted :key #'first)))
+    (map 'list
+         (lambda (source)
+           (destructuring-bind (id name amount timeframe) source
+             (declare (ignore name amount))
+             (cons id (reduce #'+ counted
+                              :key (lambda (budget)
+                                     (rescale-amount (third budget)
+                                                     (fourth budget)
+                                                     timeframe))
+                              :initial-value 0))))
+         (list-income-sources user-id))))

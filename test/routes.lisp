@@ -345,6 +345,41 @@ rescale form (the hidden feature), and default/surplus/end buttons."
               "the hidden feature is on the page")
           (is (search "rescales amount" html)))))))
 
+(test budgets-page-shows-demand-per-income-source
+  "The addition that should have existed from day one, on the page
+where it would have been seen: the postmortem's envelopes ask
+$3296.96 per paycheck against a $4279.60 paycheck — server-rendered,
+zero JavaScript, the GET route untouched."
+  (with-test-db ()
+    (let ((user-id (fresh-test-user "demand-page")))
+      (budget::create-income-source! user-id "work" 427960 "biweekly")
+      (budget::create-budget! user-id "Tithe" 129260 "monthly")
+      (budget::create-budget! user-id "Preston and Martina" 126000 "monthly")
+      (budget::create-budget! user-id "LightSys" 20192 "monthly")
+      (budget::create-budget! user-id "Mortgage" 271777 "monthly")
+      (budget::create-budget! user-id "Stafford-Youtube" 159263 "monthly")
+      (let ((surplus (budget::create-budget! user-id "Surplus" 0 "monthly")))
+        (budget::set-surplus-budget! user-id surplus)
+        (let ((html (third (call-route "/budgets" :user-id user-id))))
+          (is (search "$3296.96" html) "the converted demand is on the page")
+          (is (search "per paycheck" html) "stated in paycheck units"))))))
+
+(test budgets-page-flags-over-subscription
+  "Two monthly envelopes of $3,000 convert to $1,400 each — $2,800 of
+demand against a $2,000 biweekly paycheck. The page flags the
+over-subscription with the overage: the number that hid in the
+database for a month, on the page where you would have seen it."
+  (with-test-db ()
+    (let ((user-id (fresh-test-user "over-ask")))
+      (budget::create-income-source! user-id "Job" 200000 "biweekly")
+      (budget::create-budget! user-id "Rent" 300000 "monthly")
+      (budget::create-budget! user-id "Fun" 300000 "monthly")
+      (let ((surplus (budget::create-budget! user-id "Surplus" 0 "weekly")))
+        (budget::set-surplus-budget! user-id surplus)
+        (let ((html (third (call-route "/budgets" :user-id user-id))))
+          (is (search "$800.00" html) "the overage is on the page")
+          (is (search "Over-subscribed" html) "flagged by name"))))))
+
 (test budgets-post-creates-and-redirects
   "Creating an envelope is a form POST: 302 back to the plan page,
 and the envelope exists."
